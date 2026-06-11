@@ -1,10 +1,17 @@
 import React from 'react';
-import { View, StyleSheet, ScrollView, TouchableOpacity, Image, RefreshControl, Modal, Dimensions, Alert, Platform, TextInput as RNTextInput, NativeModules, KeyboardAvoidingView } from 'react-native';
+import { View, StyleSheet, ScrollView, TouchableOpacity, Image, RefreshControl, Modal, Dimensions, Alert, Platform, TextInput as RNTextInput, NativeModules, KeyboardAvoidingView, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Text, Surface, IconButton, ActivityIndicator, Avatar, Chip, Button, TextInput } from 'react-native-paper';
 import { useAuth } from '../context/AuthContext';
 import { auth } from '../firebase';
-import { Clock, IndianRupee, FileCheck, MapPin, CheckCircle2, AlertCircle, LogOut, Users, Calendar, UserPlus, ChevronRight, User, PlusCircle, ArrowRight, Clipboard, RefreshCw, Home, CalendarPlus, Fingerprint, Play, Eye, Menu, Package, FileText, Bell, CreditCard, Trash2, CalendarClock, X, Phone, MessageCircle, Target, Video, ChevronDown, CalendarDays, XCircle, Coins, Pill } from 'lucide-react-native';
+import { Clock, IndianRupee, FileCheck, MapPin, CheckCircle2, AlertCircle, LogOut, Users, Calendar, UserPlus, ChevronRight, User, PlusCircle, ArrowRight, Clipboard, RefreshCw, Home, CalendarPlus, Fingerprint, Play, Eye, Menu, Package, FileText, Bell, CreditCard, Trash2, CalendarClock, X, Phone, MessageCircle, Target, Video, ChevronDown, CalendarDays, XCircle, Coins, Pill, ArrowUp, ArrowDown } from 'lucide-react-native';
+import Svg, { Path } from 'react-native-svg';
+
+const WhatsAppIcon = ({ size = 16, color = '#25d366' }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+    <Path d="M12.031 2C6.49 2 2 6.49 2 12.03c0 1.768.46 3.491 1.335 5.015L2 22l5.13-1.348a9.98 9.98 0 0 0 4.901 1.28c5.54 0 10.03-4.49 10.03-10.03C22.062 6.49 17.571 2 12.031 2zm6.182 14.18c-.272.766-1.356 1.394-1.922 1.49-.49.082-.99.04-2.884-.716-2.42-.968-3.958-3.414-4.08-3.576-.118-.162-.962-1.282-.962-2.444 0-1.162.612-1.73.83-1.964.218-.236.478-.294.636-.294.158 0 .316.002.454.008.146.006.342-.056.536.41.2.48.682 1.662.742 1.782.06.12.1.258.02.418-.08.16-.178.272-.294.408-.118.136-.248.304-.354.408-.12.118-.244.246-.104.484.14.238.622 1.026 1.334 1.66.92.818 1.694 1.07 1.932 1.19.238.12.378.102.518-.058.14-.16.6-1.012.76-1.356.16-.344.318-.288.536-.208.218.08 1.382.652 1.62.77.238.118.396.176.456.276.06.1.06.58-.212 1.346z" />
+  </Svg>
+);
 import { collection, addDoc, serverTimestamp, query, where, orderBy, limit, getDocs, getDoc, doc, updateDoc, onSnapshot, deleteDoc, increment } from 'firebase/firestore';
 import { db } from '../firebase';
 import * as Location from 'expo-location';
@@ -52,7 +59,7 @@ const getDoctorQueryNames = (name) => {
   const clean = name.replace(/^dr\.\s*/i, '').replace(/^dr\s*/i, '').trim();
   const noPeriods = clean.replace(/\./g, '').trim();
   const withPeriodSpace = clean.replace(/\b([A-Z])\b/gi, '$1.').trim();
-  
+
   const bases = [clean, noPeriods, withPeriodSpace];
   const variations = new Set();
   bases.forEach(b => {
@@ -239,6 +246,17 @@ const Dashboard = ({ navigation, setActiveTab }) => {
   // Dashboard Date Filter
   const [dashboardDate, setDashboardDate] = React.useState(new Date());
   const [showDashboardDatePicker, setShowDashboardDatePicker] = React.useState(false);
+  const [dashSelectedBranch, setDashSelectedBranch] = React.useState('All Branches');
+
+  const normalizeBranchName = (name) => {
+    if (!name) return 'Unknown';
+    const lower = name.toLowerCase();
+    if (lower.includes('kphb')) return 'KPHB';
+    if (lower.includes('chnr') || lower.includes('chandanagar') || lower.includes('chandnagar')) return 'Chandanagar';
+    if (lower.includes('dsnr') || lower.includes('dilsukh') || lower.includes('dilshuk')) return 'Dilsukhnagar';
+    if (lower.includes('nallagandla')) return 'Nallagandla';
+    return name.trim();
+  };
 
   // My Applied Leaves States
   const [myLeaves, setMyLeaves] = React.useState([]);
@@ -276,15 +294,15 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
   React.useEffect(() => {
     if (!selectedPatientForPayment) return;
-    
+
     const fetchDoctorFee = async () => {
       try {
         const docName = selectedPatientForPayment.doctor || selectedPatientForPayment.doctorName || '';
         if (!docName) return;
-        
+
         const cleanDocName = docName.replace('Dr. ', '').trim();
         const docWithPrefix = docName.startsWith('Dr. ') ? docName : `Dr. ${docName}`;
-        
+
         const q = query(
           collection(db, 'users'),
           where('role', '==', 'doctor'),
@@ -298,7 +316,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             return;
           }
         }
-        
+
         const settingsRef = doc(db, 'settings', 'global');
         const settingsSnap = await getDoc(settingsRef);
         if (settingsSnap.exists() && settingsSnap.data().consultationFee) {
@@ -310,7 +328,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         console.error("Error fetching doctor fee for payment modal:", e);
       }
     };
-    
+
     fetchDoctorFee();
   }, [selectedPatientForPayment]);
 
@@ -596,7 +614,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       if (belongsToBranch(trans)) {
         const amt = parseFloat(trans.amount) || 0;
         totalRevenue += amt;
-        
+
         const transDate = getTransactionDateString(trans);
         if (transDate === todayStr) {
           todayRevenue += amt;
@@ -820,6 +838,10 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       };
 
       const sorted = combined.sort((a, b) => {
+        const qA = typeof a.queueOrder === 'number' ? a.queueOrder : Infinity;
+        const qB = typeof b.queueOrder === 'number' ? b.queueOrder : Infinity;
+        if (qA !== qB) return qA - qB;
+
         const tA = parseTimeStr(a.appointmentTime || a.timeSlot);
         const tB = parseTimeStr(b.appointmentTime || b.timeSlot);
 
@@ -836,18 +858,29 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
     if (userData.role === 'doctor') {
       // ---🩺 DOCTOR GLOBAL MULTI-BRANCH FETCH FLOW ---
-      const docQueryNames = getDoctorQueryNames(userData.name || '');
 
       // 1. Subscribe to 'patients' across all branches assigned to this doctor
       const qPatients = query(
         collection(db, 'patients'),
-        where('doctor', 'in', docQueryNames)
+        where('status', 'in', ['booked', 'waiting', 'in-consultation', 'completed', 'done'])
       );
 
       unsubPatients = onSnapshot(qPatients, (snap) => {
         const list = [];
+        const docNorm = normalizeDoctorName(userData.name || '');
         snap.forEach(doc => {
-          list.push({ id: doc.id, _type: 'walkin', ...doc.data() });
+          const p = doc.data();
+          const patDocNorm = normalizeDoctorName(p.doctor || '');
+          const isMine = patDocNorm && docNorm && (
+            patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm)
+          );
+          if (isMine) {
+            // Bypassing booked but unpaid appointments
+            if (p.status === 'booked' && p.paymentStatus !== 'paid') {
+              return;
+            }
+            list.push({ id: doc.id, _type: 'walkin', ...p });
+          }
         });
         latestWalkins = list;
         combineAndSet();
@@ -858,34 +891,46 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       // 2. Subscribe to 'appointments' across all branches assigned to this doctor
       const qAppts = query(
         collection(db, 'appointments'),
-        where('doctorName', 'in', docQueryNames)
+        where('status', 'in', ['pending', 'booked'])
       );
 
       unsubAppointments = onSnapshot(qAppts, (snap) => {
         const list = [];
+        const docNorm = normalizeDoctorName(userData.name || '');
         snap.forEach(doc => {
           const appt = doc.data();
-          let formattedDate = appt.dateString || appt.date || 'No Date';
-          if (formattedDate.includes('-')) {
-            const parts = formattedDate.split('-');
-            if (parts.length === 3) {
-              formattedDate = `${parts[2]}/${parts[1]}/${parts[0]}`;
+          if (appt.checkedInAt) return;
+          const patDocNorm = normalizeDoctorName(appt.doctorName || appt.doctor || '');
+          const isMine = patDocNorm && docNorm && (
+            patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm)
+          );
+          if (isMine) {
+            // Bypassing booked but unpaid appointments
+            if (appt.status === 'booked' && appt.paymentStatus !== 'paid') {
+              return;
             }
+            let formattedDate = appt.dateString || appt.date || 'No Date';
+            if (formattedDate.includes('-')) {
+              const parts = formattedDate.split('-');
+              if (parts.length === 3) {
+                formattedDate = `${parts[2]}/${parts[1]}/${parts[0]}`;
+              }
+            }
+            list.push({
+              ...appt,
+              id: doc.id,
+              _type: 'online',
+              fullName: appt.patientName || 'Online Patient',
+              regId: 'ONLINE',
+              phone: appt.phone || 'N/A',
+              email: appt.email || '',
+              appointmentDate: formattedDate,
+              appointmentTime: appt.timeSlot || 'N/A',
+              doctor: appt.doctorName ? (appt.doctorName.startsWith('Dr.') ? appt.doctorName : `Dr. ${appt.doctorName}`) : 'General Doctor',
+              status: appt.status === 'pending' ? 'waiting' : (appt.status || 'waiting'),
+              createdAt: appt.createdAt
+            });
           }
-          list.push({
-            ...appt,
-            id: doc.id,
-            _type: 'online',
-            fullName: appt.patientName || 'Online Patient',
-            regId: 'ONLINE',
-            phone: appt.phone || 'N/A',
-            email: appt.email || '',
-            appointmentDate: formattedDate,
-            appointmentTime: appt.timeSlot || 'N/A',
-            doctor: appt.doctorName ? (appt.doctorName.startsWith('Dr.') ? appt.doctorName : `Dr. ${appt.doctorName}`) : 'General Doctor',
-            status: appt.status === 'pending' ? 'waiting' : (appt.status || 'waiting'),
-            createdAt: appt.createdAt
-          });
         });
         latestOnline = list;
         combineAndSet();
@@ -911,16 +956,14 @@ const Dashboard = ({ navigation, setActiveTab }) => {
           branchVariations.add('KPHB');
           branchVariations.add('KPHB Branch');
         } else if (lower.includes('chnr') || lower.includes('chandanagar') || lower.includes('chandnagar')) {
-          branchVariations.add('CHNR');
-          branchVariations.add('CHNR Branch');
+          branchVariations.add('Chandnagar');
+          branchVariations.add('Chandnagar Branch');
           branchVariations.add('Chandanagar');
           branchVariations.add('CHANDNAGAR');
         } else if (lower.includes('dsnr') || lower.includes('dilsukhnagar') || lower.includes('dilshuknagar')) {
-          branchVariations.add('DSNR');
-          branchVariations.add('DSNR Branch');
-          branchVariations.add('Dilsukhnagar');
           branchVariations.add('Dilshuknagar');
-          branchVariations.add('Dilshuknagar(DSNR)');
+          branchVariations.add('Dilshuknagar Branch');
+          branchVariations.add('Dilsukhnagar');
         } else if (lower.includes('nallagandla')) {
           branchVariations.add('Nallagandla');
           branchVariations.add('Nallagandla Branch');
@@ -958,6 +1001,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         const list = [];
         snap.forEach(doc => {
           const appt = doc.data();
+          if (appt.checkedInAt) return;
           let formattedDate = appt.dateString || appt.date || 'No Date';
           if (formattedDate.includes('-')) {
             const parts = formattedDate.split('-');
@@ -1168,6 +1212,13 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     }
   };
 
+  const handleOpenPaymentModal = (patient) => {
+    setSelectedPatientForPayment(patient);
+    setFeeAmount(patient.requestedAmount || 500);
+    setPaymentMethod(patient._type === 'online' ? 'app' : 'cash');
+    setPaymentModalVisible(true);
+  };
+
   const handleMarkUnpaid = async () => {
     if (!selectedPatientForPayment) return;
 
@@ -1196,18 +1247,18 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     try {
       const collectionName = selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients';
       const ref = doc(db, collectionName, selectedPatientForPayment.id);
-      
+
       await updateDoc(ref, {
         paymentRequested: true,
         requestedAmount: Number(feeAmount),
         paymentRequestedAt: serverTimestamp()
       });
-      
+
       Alert.alert(
         "Request Sent",
         `Consultation fee request of ₹${feeAmount} sent successfully to the patient app!`
       );
-      
+
       setPaymentModalVisible(false);
       setSelectedPatientForPayment(null);
     } catch (e) {
@@ -1528,7 +1579,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       if (selectedPatientForPayment._type === 'online') {
         const cleanPhone = (selectedPatientForPayment.phone || '').replace(/\D/g, '').slice(-10);
         const apptDate = selectedPatientForPayment.appointmentDate || '';
-        
+
         await addDoc(collection(db, 'patients'), {
           fullName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Online Patient',
           phone: cleanPhone,
@@ -1597,7 +1648,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       try {
         const cleanPhone = (selectedPatientForPayment.phone || '').replace(/\D/g, '').slice(-10);
         let patientUid = selectedPatientForPayment.patientId || null;
-        
+
         if (!patientUid && cleanPhone) {
           const qPatients = query(collection(db, 'patients'), where('phone', '==', cleanPhone));
           const snapPatients = await getDocs(qPatients);
@@ -1714,6 +1765,122 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     );
   };
 
+  // ── Receptionist Dashboard: WhatsApp & Reschedule ────────────────────────
+  const handleMoveQueueDash = async (patient, direction) => {
+    try {
+      const activePatients = todayPatients.filter(p => isMatchingDate(p.appointmentDate, dashboardDate)).filter(p => {
+        const sP = (p.status || '').toLowerCase();
+        return p.doctor === patient.doctor &&
+               (p.branchName || p.branchId) === (patient.branchName || patient.branchId) &&
+               (sP === 'waiting' || sP === 'pending' || sP === 'confirmed' || sP === 'booked');
+      });
+
+      const currentIndex = activePatients.findIndex(p => p.id === patient.id);
+      if (currentIndex === -1) return;
+
+      const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+      if (targetIndex < 0 || targetIndex >= activePatients.length) return;
+
+      const targetPatient = activePatients[targetIndex];
+
+      const coll1 = patient._type === 'online' ? 'appointments' : 'patients';
+      const ref1 = doc(db, coll1, patient.id);
+      
+      const coll2 = targetPatient._type === 'online' ? 'appointments' : 'patients';
+      const ref2 = doc(db, coll2, targetPatient.id);
+
+      const qOrder1 = patient.queueOrder !== undefined ? patient.queueOrder : currentIndex;
+      const qOrder2 = targetPatient.queueOrder !== undefined ? targetPatient.queueOrder : targetIndex;
+
+      await updateDoc(ref1, { queueOrder: qOrder2 });
+      await updateDoc(ref2, { queueOrder: qOrder1 });
+
+    } catch (err) {
+      console.error('Error moving queue in Dashboard:', err);
+      Alert.alert('Error', 'Failed to move patient in queue.');
+    }
+  };
+  const [dashRescheduleModalVisible, setDashRescheduleModalVisible] = React.useState(false);
+  const [dashRescheduleItem, setDashRescheduleItem] = React.useState(null);
+  const [dashRescheduleDate, setDashRescheduleDate] = React.useState(new Date());
+  const [showDashRescheduleDatePicker, setShowDashRescheduleDatePicker] = React.useState(false);
+  const [dashRescheduleBranch, setDashRescheduleBranch] = React.useState('');
+  const [dashRescheduleDoctor, setDashRescheduleDoctor] = React.useState('');
+
+  const DASH_CANONICAL_BRANCHES = [
+    'KPHB Branch', 'Madhapur Branch', 'Chandanagar Branch',
+    'Kukatpally Branch', 'Dilshuknagar Branch', 'Nallagandla Branch'
+  ];
+  const DASH_CANONICAL_DOCTORS = [
+    'Dr. Prashanth K Vaidya', 'Dr. Rama Krishna', 'Dr. Jobedah Parveej',
+    'Dr. Vamshitha', 'Dr. Salmon Doc'
+  ];
+
+  const handleWhatsAppDash = (phone, name) => {
+    if (!phone || phone === 'N/A') {
+      Alert.alert('Error', 'No phone number available for this patient.');
+      return;
+    }
+    const cleanPhone = (phone || '').replace(/\D/g, '').slice(-10);
+    const message = `Hello ${name}, this is from SPH Clinic regarding your appointment.`;
+    const url = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`;
+    Linking.openURL(url).catch(() => {
+      Alert.alert('Error', 'Make sure WhatsApp is installed on your device.');
+    });
+  };
+
+  const openRescheduleDash = (patient) => {
+    setDashRescheduleItem(patient);
+    setDashRescheduleBranch(patient.branchName || patient.branchId || DASH_CANONICAL_BRANCHES[0]);
+    setDashRescheduleDoctor(patient.doctor || DASH_CANONICAL_DOCTORS[0]);
+    let defaultDate = new Date();
+    if (patient.appointmentDate) {
+      const parts = String(patient.appointmentDate).split('/');
+      if (parts.length === 3) {
+        defaultDate = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
+      } else {
+        const dParts = String(patient.appointmentDate).split('-');
+        if (dParts.length === 3 && dParts[0].length === 4) {
+          defaultDate = new Date(parseInt(dParts[0], 10), parseInt(dParts[1], 10) - 1, parseInt(dParts[2], 10));
+        }
+      }
+    }
+    setDashRescheduleDate(defaultDate);
+    setDashRescheduleModalVisible(true);
+  };
+
+  const handleRescheduleSubmitDash = async () => {
+    if (!dashRescheduleItem) return;
+    try {
+      const day = String(dashRescheduleDate.getDate()).padStart(2, '0');
+      const month = String(dashRescheduleDate.getMonth() + 1).padStart(2, '0');
+      const year = dashRescheduleDate.getFullYear();
+      const dateSlash = `${day}/${month}/${year}`;
+      const dateDash = `${year}-${month}-${day}`;
+      const collName = dashRescheduleItem._type === 'online' ? 'appointments' : 'patients';
+      const docRef = doc(db, collName, dashRescheduleItem.id);
+      const updateData = {
+        branchId: dashRescheduleBranch,
+        branchName: dashRescheduleBranch,
+        doctor: dashRescheduleDoctor,
+        isRescheduled: true,
+        lastRescheduledAt: serverTimestamp()
+      };
+      if (dashRescheduleItem._type === 'online') {
+        updateData.dateString = dateDash;
+        updateData.doctorName = dashRescheduleDoctor.replace(/^Dr\.\s*/i, '');
+      } else {
+        updateData.appointmentDate = dateSlash;
+      }
+      await updateDoc(docRef, updateData);
+      setDashRescheduleModalVisible(false);
+      Alert.alert('Success', 'Appointment rescheduled successfully!');
+    } catch (error) {
+      console.error('Reschedule error:', error);
+      Alert.alert('Error', 'Failed to reschedule appointment.');
+    }
+  };
+
 
 
   if (authLoading || (!userData && auth.currentUser)) {
@@ -1782,6 +1949,25 @@ const Dashboard = ({ navigation, setActiveTab }) => {
   };
 
   const todayPatientsFiltered = todayPatients.filter(p => isMatchingDate(p.appointmentDate, dashboardDate));
+
+  // DOCTOR SPECIFIC COUNTS
+  const doctorPatients = todayPatientsFiltered.filter(p => {
+    if (!p.doctor) return false;
+    const docNorm = normalizeDoctorName(userData?.name || '');
+    const patDocNorm = normalizeDoctorName(p.doctor);
+    return patDocNorm && docNorm && (patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm));
+  });
+  
+  const docBranchFiltered = doctorPatients.filter(p => dashSelectedBranch === 'All Branches' || normalizeBranchName(p.branchName || p.branchId) === dashSelectedBranch);
+  
+  const docActiveCount = docBranchFiltered.filter(p => {
+    const isCompleted = p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done';
+    const isOnlineUnpaid = p.status === 'booked' && p.paymentStatus !== 'paid';
+    return !isCompleted && !isOnlineUnpaid;
+  }).length;
+  
+  const docCompletedCount = docBranchFiltered.filter(p => p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done').length;
+  const docTotalCount = docBranchFiltered.length;
 
   const waitingCount = todayPatientsFiltered.filter(p => p.status === 'waiting').length;
   const inConsultationCount = todayPatientsFiltered.filter(p => p.status === 'in-consultation').length;
@@ -1898,6 +2084,98 @@ const Dashboard = ({ navigation, setActiveTab }) => {
           </TouchableOpacity>
         </Modal>
       )}
+
+      {/* Receptionist: Reschedule Modal */}
+      <Modal visible={dashRescheduleModalVisible} transparent animationType="slide">
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, paddingBottom: 36 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <Text style={{ fontSize: 16, fontWeight: '800', color: '#0f172a' }}>Reschedule Appointment</Text>
+              <TouchableOpacity onPress={() => setDashRescheduleModalVisible(false)}>
+                <X size={22} color="#64748b" />
+              </TouchableOpacity>
+            </View>
+
+            {dashRescheduleItem && (
+              <Text style={{ fontSize: 13, color: '#64748b', marginBottom: 16 }}>
+                Patient: <Text style={{ fontWeight: '700', color: '#0f172a' }}>{dashRescheduleItem.fullName}</Text>
+              </Text>
+            )}
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a', marginBottom: 6 }}>New Date</Text>
+            <TouchableOpacity
+              style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8, padding: 10, backgroundColor: '#f8fafc', marginBottom: 12 }}
+              onPress={() => setShowDashRescheduleDatePicker(true)}
+            >
+              <CalendarClock size={16} color="#258ec8" style={{ marginRight: 8 }} />
+              <Text style={{ fontSize: 14, color: '#0f172a', fontWeight: '600' }}>
+                {`${String(dashRescheduleDate.getDate()).padStart(2, '0')}/${String(dashRescheduleDate.getMonth() + 1).padStart(2, '0')}/${dashRescheduleDate.getFullYear()}`}
+              </Text>
+            </TouchableOpacity>
+            {showDashRescheduleDatePicker && (
+              <DateTimePicker
+                value={dashRescheduleDate}
+                mode="date"
+                display="default"
+                minimumDate={new Date()}
+                onChange={(event, selectedDate) => {
+                  setShowDashRescheduleDatePicker(false);
+                  if (selectedDate) setDashRescheduleDate(selectedDate);
+                }}
+              />
+            )}
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a', marginBottom: 6 }}>Branch</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+              {DASH_CANONICAL_BRANCHES.map(branch => (
+                <TouchableOpacity
+                  key={branch}
+                  style={{
+                    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1,
+                    borderColor: dashRescheduleBranch === branch ? '#258ec8' : '#e2e8f0',
+                    backgroundColor: dashRescheduleBranch === branch ? '#eff6ff' : '#fff'
+                  }}
+                  onPress={() => setDashRescheduleBranch(branch)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: dashRescheduleBranch === branch ? '#258ec8' : '#64748b' }}>{branch}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a', marginBottom: 6 }}>Doctor</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 20 }}>
+              {DASH_CANONICAL_DOCTORS.map(doctor => (
+                <TouchableOpacity
+                  key={doctor}
+                  style={{
+                    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1,
+                    borderColor: dashRescheduleDoctor === doctor ? '#258ec8' : '#e2e8f0',
+                    backgroundColor: dashRescheduleDoctor === doctor ? '#eff6ff' : '#fff'
+                  }}
+                  onPress={() => setDashRescheduleDoctor(doctor)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: dashRescheduleDoctor === doctor ? '#258ec8' : '#64748b' }}>{doctor}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <TouchableOpacity
+                style={{ flex: 1, backgroundColor: '#f1f5f9', borderRadius: 10, padding: 14, alignItems: 'center' }}
+                onPress={() => setDashRescheduleModalVisible(false)}
+              >
+                <Text style={{ fontWeight: '700', color: '#64748b' }}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ flex: 1, backgroundColor: '#258ec8', borderRadius: 10, padding: 14, alignItems: 'center' }}
+                onPress={handleRescheduleSubmitDash}
+              >
+                <Text style={{ fontWeight: '700', color: '#fff' }}>Confirm Reschedule</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -2024,7 +2302,10 @@ const Dashboard = ({ navigation, setActiveTab }) => {
               todayPatientsFiltered
                 .filter(p => p.status === 'waiting')
                 .slice(0, 5)
-                .map(patient => (
+                .map((patient, index) => {
+                  const absoluteIndex = todayPatientsFiltered.filter(p => p.status === 'waiting').findIndex(p => p.id === patient.id);
+                  const queueNumberText = absoluteIndex !== -1 ? `Q${absoluteIndex + 1}` : 'Q?';
+                  return (
                   <Surface key={patient.id} style={styles.queueItemCard}>
                     <View style={styles.queueHeader}>
                       <Avatar.Text
@@ -2033,6 +2314,12 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                         style={{ backgroundColor: COLORS.secondary + '15' }}
                         labelStyle={{ color: COLORS.secondary, fontWeight: '800', fontSize: 10 }}
                       />
+                      <View style={{
+                        backgroundColor: '#eff6ff', borderColor: '#bfdbfe', borderWidth: 1,
+                        borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, marginLeft: 8
+                      }}>
+                        <Text style={{ color: '#1e40af', fontSize: 10, fontWeight: '800' }}>{queueNumberText}</Text>
+                      </View>
                       <View style={{ flex: 1, marginLeft: 10 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
                           <Text style={styles.queueName}>{patient.fullName}</Text>
@@ -2087,69 +2374,63 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                       </TouchableOpacity>
                     </View>
 
-                    {/* Action Footer to prevent overflow */}
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: 12, gap: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 12 }}>
+                    {/* Action Footer – WhatsApp & Reschedule Icon Buttons */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 10, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 12 }}>
                       <TouchableOpacity
-                        style={[styles.actionBtnOutline, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}
-                        onPress={() => handleDeleteAppointment(patient)}
+                        style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
+                        onPress={() => handleMoveQueueDash(patient, 'up')}
                       >
-                        <Trash2 size={14} color="#ef4444" />
-                        <Text style={{ fontSize: 11, color: '#ef4444', marginLeft: 4, fontWeight: '600' }}>Delete</Text>
+                        <ArrowUp size={16} color="#258ec8" />
                       </TouchableOpacity>
-
-                      {patient.paymentStatus === 'paid' ? (
-                        <View style={[styles.actionBtnOutline, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4', flexDirection: 'row', alignItems: 'center' }]}>
-                          <CheckCircle2 size={14} color="#16a34a" />
-                          <Text style={{ fontSize: 11, color: '#16a34a', marginLeft: 4, fontWeight: '700' }}>Paid: ₹{patient.paymentAmount || patient.amountPaid || feeAmount}</Text>
-                        </View>
-                      ) : patient.paymentRequested ? (
-                        <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                          <View style={[styles.actionBtnOutline, { borderColor: '#bae6fd', backgroundColor: '#f0f9ff', flexDirection: 'row', alignItems: 'center' }]}>
-                            <Clock size={14} color="#0284c7" />
-                            <Text style={{ fontSize: 11, color: '#0284c7', marginLeft: 4, fontWeight: '700' }}>Sent: ₹{patient.requestedAmount} (Pending)</Text>
-                          </View>
-                          <TouchableOpacity
-                            style={[styles.actionBtnOutline, { borderColor: '#e2e8f0', backgroundColor: '#f8fafc' }]}
-                            onPress={() => {
-                              setSelectedPatientForPayment(patient);
-                              setPaymentModalVisible(true);
-                            }}
-                          >
-                            <CreditCard size={14} color="#64748b" />
-                            <Text style={{ fontSize: 11, color: '#64748b', marginLeft: 4, fontWeight: '600' }}>Update</Text>
-                          </TouchableOpacity>
-                        </View>
-                      ) : (
-                        <TouchableOpacity
-                          style={[styles.actionBtnOutline, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}
-                          onPress={() => {
-                            setSelectedPatientForPayment(patient);
-                            setPaymentModalVisible(true);
-                          }}
-                        >
-                          <CreditCard size={14} color="#16a34a" />
-                          <Text style={{ fontSize: 11, color: '#16a34a', marginLeft: 4, fontWeight: '600' }}>Collect Fee</Text>
-                        </TouchableOpacity>
-                      )}
+                      <TouchableOpacity
+                        style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
+                        onPress={() => handleMoveQueueDash(patient, 'down')}
+                      >
+                        <ArrowDown size={16} color="#258ec8" />
+                      </TouchableOpacity>
+                      <View style={{ flex: 1 }} />
+                      <TouchableOpacity
+                        style={{
+                          width: 34, height: 34, borderRadius: 17,
+                          borderWidth: 1.5, borderColor: '#25d366',
+                          backgroundColor: 'rgba(37,211,102,0.07)',
+                          alignItems: 'center', justifyContent: 'center'
+                        }}
+                        onPress={() => handleWhatsAppDash(patient.phone, patient.fullName)}
+                      >
+                        <WhatsAppIcon size={16} color="#25d366" />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{
+                          width: 34, height: 34, borderRadius: 17,
+                          borderWidth: 1.5, borderColor: '#258ec8',
+                          backgroundColor: 'rgba(37,142,200,0.07)',
+                          alignItems: 'center', justifyContent: 'center'
+                        }}
+                        onPress={() => openRescheduleDash(patient)}
+                      >
+                        <CalendarClock size={16} color="#258ec8" />
+                      </TouchableOpacity>
                     </View>
                   </Surface>
-                ))
+                );
+              })
             )}
 
             {/* 1.5. IN CONSULTATION SECTION */}
             <View style={[styles.sectionHeader, { marginTop: 24 }]}>
-              <Text style={styles.sectionTitleMain}>Active Consultations ({inConsultationCount})</Text>
+              <Text style={styles.sectionTitleMain}>Active Consultations ({inConsultationCount + completedCount})</Text>
             </View>
 
             {patientsLoading ? (
               <ActivityIndicator color={COLORS.primary} style={{ marginVertical: 16 }} />
-            ) : todayPatientsFiltered.filter(p => p.status === 'in-consultation').length === 0 ? (
+            ) : todayPatientsFiltered.filter(p => p.status === 'in-consultation' || (p.status === 'completed' && p.paymentStatus !== 'paid')).length === 0 ? (
               <Surface style={styles.emptyQueueCardMini}>
-                <Text style={styles.emptyQueueTextMini}>No patients currently in consultation.</Text>
+                <Text style={styles.emptyQueueTextMini}>No patients currently in consultation or awaiting payment.</Text>
               </Surface>
             ) : (
               todayPatientsFiltered
-                .filter(p => p.status === 'in-consultation')
+                .filter(p => p.status === 'in-consultation' || (p.status === 'completed' && p.paymentStatus !== 'paid'))
                 .slice(0, 5)
                 .map(patient => (
                   <Surface key={patient.id} style={styles.queueItemCard}>
@@ -2184,10 +2465,19 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                         </View>
                         <Text style={styles.queueSubtext}>With Dr. {patient.doctor?.split(' ').pop() || 'Consultant'}</Text>
                       </View>
-                      <View style={[styles.completedBadge, { backgroundColor: '#e0f2fe' }]}>
-                        <Clock size={11} color="#0284c7" style={{ marginRight: 4 }} />
-                        <Text style={[styles.completedBadgeText, { color: '#0284c7' }]}>IN PROGRESS</Text>
-                      </View>
+                      {patient.status === 'completed' && patient.paymentStatus !== 'paid' ? (
+                        <TouchableOpacity
+                          style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#f59e0b', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, elevation: 1 }}
+                          onPress={() => handleOpenPaymentModal(patient)}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#fff', marginLeft: 2 }}>Collect Fee</Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={[styles.completedBadge, { backgroundColor: '#e0f2fe' }]}>
+                          <Clock size={11} color="#0284c7" style={{ marginRight: 4 }} />
+                          <Text style={[styles.completedBadgeText, { color: '#0284c7' }]}>IN PROGRESS</Text>
+                        </View>
+                      )}
                       <TouchableOpacity
                         style={styles.queueArrow}
                         onPress={() => navigation.navigate('PatientDetails', { patientId: patient.id })}
@@ -2196,42 +2486,30 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                       </TouchableOpacity>
                     </View>
 
-                    {/* Action Footer for Active Consultations */}
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: 12, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 12 }}>
-                      {patient.paymentStatus === 'paid' ? (
-                        <View style={[styles.actionBtnOutline, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4', flexDirection: 'row', alignItems: 'center' }]}>
-                          <CheckCircle2 size={14} color="#16a34a" />
-                          <Text style={{ fontSize: 11, color: '#16a34a', marginLeft: 4, fontWeight: '700' }}>Paid: ₹{patient.paymentAmount || patient.amountPaid || feeAmount}</Text>
-                        </View>
-                      ) : patient.paymentRequested ? (
-                        <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                          <View style={[styles.actionBtnOutline, { borderColor: '#bae6fd', backgroundColor: '#f0f9ff', flexDirection: 'row', alignItems: 'center' }]}>
-                            <Clock size={14} color="#0284c7" />
-                            <Text style={{ fontSize: 11, color: '#0284c7', marginLeft: 4, fontWeight: '700' }}>Sent: ₹{patient.requestedAmount} (Pending)</Text>
-                          </View>
-                          <TouchableOpacity
-                            style={[styles.actionBtnOutline, { borderColor: '#e2e8f0', backgroundColor: '#f8fafc' }]}
-                            onPress={() => {
-                              setSelectedPatientForPayment(patient);
-                              setPaymentModalVisible(true);
-                            }}
-                          >
-                            <CreditCard size={14} color="#64748b" />
-                            <Text style={{ fontSize: 11, color: '#64748b', marginLeft: 4, fontWeight: '600' }}>Update</Text>
-                          </TouchableOpacity>
-                        </View>
-                      ) : (
-                        <TouchableOpacity
-                          style={[styles.actionBtnOutline, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}
-                          onPress={() => {
-                            setSelectedPatientForPayment(patient);
-                            setPaymentModalVisible(true);
-                          }}
-                        >
-                          <CreditCard size={14} color="#16a34a" />
-                          <Text style={{ fontSize: 11, color: '#16a34a', marginLeft: 4, fontWeight: '600' }}>Collect Fee</Text>
-                        </TouchableOpacity>
-                      )}
+                    {/* Action Footer – WhatsApp & Reschedule Icon Buttons */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 10, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 12 }}>
+                      <TouchableOpacity
+                        style={{
+                          width: 34, height: 34, borderRadius: 17,
+                          borderWidth: 1.5, borderColor: '#25d366',
+                          backgroundColor: 'rgba(37,211,102,0.07)',
+                          alignItems: 'center', justifyContent: 'center'
+                        }}
+                        onPress={() => handleWhatsAppDash(patient.phone, patient.fullName)}
+                      >
+                        <WhatsAppIcon size={16} color="#25d366" />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{
+                          width: 34, height: 34, borderRadius: 17,
+                          borderWidth: 1.5, borderColor: '#258ec8',
+                          backgroundColor: 'rgba(37,142,200,0.07)',
+                          alignItems: 'center', justifyContent: 'center'
+                        }}
+                        onPress={() => openRescheduleDash(patient)}
+                      >
+                        <CalendarClock size={16} color="#258ec8" />
+                      </TouchableOpacity>
                     </View>
                   </Surface>
                 ))
@@ -2244,13 +2522,13 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
             {patientsLoading ? (
               <ActivityIndicator color={COLORS.primary} style={{ marginVertical: 16 }} />
-            ) : todayPatientsFiltered.filter(p => p.status === 'completed').length === 0 ? (
+            ) : todayPatientsFiltered.filter(p => (p.status === 'completed' || p.status === 'done') && p.paymentStatus === 'paid').length === 0 ? (
               <Surface style={styles.emptyQueueCardMini}>
                 <Text style={styles.emptyQueueTextMini}>No completed appointments today yet.</Text>
               </Surface>
             ) : (
               todayPatientsFiltered
-                .filter(p => p.status === 'completed')
+                .filter(p => (p.status === 'completed' || p.status === 'done') && p.paymentStatus === 'paid')
                 .slice(0, 5)
                 .map(patient => (
                   <Surface key={patient.id} style={styles.queueItemCard}>
@@ -2267,8 +2545,14 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                       </View>
                       <View style={styles.completedBadge}>
                         <CheckCircle2 size={11} color="#10b981" style={{ marginRight: 4 }} />
-                        <Text style={styles.completedBadgeText}>COMPLETED</Text>
+                        <Text style={styles.completedBadgeText}>PAID</Text>
                       </View>
+                      <TouchableOpacity
+                        style={styles.queueArrow}
+                        onPress={() => navigation.navigate('PatientDetails', { patientId: patient.id })}
+                      >
+                        <ChevronRight size={18} color={COLORS.muted} />
+                      </TouchableOpacity>
                     </View>
                   </Surface>
                 ))
@@ -2311,6 +2595,61 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                 onDismiss={() => setShowDashboardDatePicker(false)}
               />
             )}
+
+            {/* Branch Filter Chips */}
+            <View style={{ marginBottom: 16 }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 2 }}>
+                <TouchableOpacity
+                  onPress={() => setDashSelectedBranch('All Branches')}
+                  style={{
+                    paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, marginRight: 8,
+                    backgroundColor: dashSelectedBranch === 'All Branches' ? COLORS.primary : '#fff',
+                    borderWidth: 1, borderColor: dashSelectedBranch === 'All Branches' ? COLORS.primary : COLORS.border
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: dashSelectedBranch === 'All Branches' ? '#fff' : COLORS.text }}>All Branches</Text>
+                </TouchableOpacity>
+                {Array.from(new Set(todayPatientsFiltered.map(p => normalizeBranchName(p.branchName || p.branchId)).filter(Boolean))).map(branch => (
+                  <TouchableOpacity
+                    key={branch}
+                    onPress={() => setDashSelectedBranch(branch)}
+                    style={{
+                      paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, marginRight: 8,
+                      backgroundColor: dashSelectedBranch === branch ? COLORS.primary : '#fff',
+                      borderWidth: 1, borderColor: dashSelectedBranch === branch ? COLORS.primary : COLORS.border
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: dashSelectedBranch === branch ? '#fff' : COLORS.text }}>{branch}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+
+            {/* Doctor Summary Boxes */}
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 20, gap: 8 }}>
+              <View style={{ flex: 1, padding: 8, borderRadius: 10, backgroundColor: COLORS.secondary, elevation: 2, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 2 }}>
+                  <Users size={10} color="#fff" style={{ marginRight: 4 }} />
+                  <Text style={{ fontSize: 9, fontWeight: '700', color: '#fff', textTransform: 'uppercase' }}>Total</Text>
+                </View>
+                <Text style={{ fontSize: 20, fontWeight: '800', color: '#fff' }}>{docTotalCount}</Text>
+              </View>
+              <View style={{ flex: 1, padding: 8, borderRadius: 10, backgroundColor: COLORS.primary, elevation: 2, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 2 }}>
+                  <Clock size={10} color="#fff" style={{ marginRight: 4 }} />
+                  <Text style={{ fontSize: 9, fontWeight: '700', color: '#fff', textTransform: 'uppercase' }}>Ongoing</Text>
+                </View>
+                <Text style={{ fontSize: 20, fontWeight: '800', color: '#fff' }}>{docActiveCount}</Text>
+              </View>
+              <View style={{ flex: 1, padding: 8, borderRadius: 10, backgroundColor: '#0ea5e9', elevation: 2, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 2 }}>
+                  <CheckCircle2 size={10} color="#fff" style={{ marginRight: 4 }} />
+                  <Text style={{ fontSize: 9, fontWeight: '700', color: '#fff', textTransform: 'uppercase' }}>Completed</Text>
+                </View>
+                <Text style={{ fontSize: 20, fontWeight: '800', color: '#fff' }}>{docCompletedCount}</Text>
+              </View>
+            </View>
+
             {/* Live Queue Header */}
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitleMain}>My Consultation History</Text>
@@ -2323,13 +2662,14 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             {patientsLoading ? (
               <ActivityIndicator color={COLORS.primary} style={{ marginVertical: 24 }} />
             ) : todayPatientsFiltered.filter(p => {
+              if (dashSelectedBranch !== 'All Branches' && normalizeBranchName(p.branchName || p.branchId) !== dashSelectedBranch) return false;
               if (!p.doctor) return false;
               const docNorm = normalizeDoctorName(userData?.name || '');
               const patDocNorm = normalizeDoctorName(p.doctor);
               const isMine = patDocNorm && docNorm && (patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm));
               const isCompleted = p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done';
-              const hasPaymentUpdated = p.paymentStatus === 'paid' || p.paymentStatus === 'unpaid';
-              return isMine && !isCompleted && hasPaymentUpdated;
+              const isOnlineUnpaid = p.status === 'booked' && p.paymentStatus !== 'paid';
+              return isMine && !isCompleted && !isOnlineUnpaid;
             }).length === 0 ? (
               <Surface style={styles.emptyQueueCardMini}>
                 <Text style={styles.emptyQueueTextMini}>No active patients assigned to you right now.</Text>
@@ -2337,13 +2677,22 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             ) : (
               todayPatientsFiltered
                 .filter(p => {
+                  if (dashSelectedBranch !== 'All Branches' && normalizeBranchName(p.branchName || p.branchId) !== dashSelectedBranch) return false;
                   if (!p.doctor) return false;
                   const docNorm = normalizeDoctorName(userData?.name || '');
                   const patDocNorm = normalizeDoctorName(p.doctor);
                   const isMine = patDocNorm && docNorm && (patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm));
                   const isCompleted = p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done';
-                  const hasPaymentUpdated = p.paymentStatus === 'paid' || p.paymentStatus === 'unpaid';
-                  return isMine && !isCompleted && hasPaymentUpdated;
+                  const isOnlineUnpaid = p.status === 'booked' && p.paymentStatus !== 'paid';
+                  return isMine && !isCompleted && !isOnlineUnpaid;
+                })
+                .sort((a, b) => {
+                  const qA = typeof a.queueOrder === 'number' ? a.queueOrder : Infinity;
+                  const qB = typeof b.queueOrder === 'number' ? b.queueOrder : Infinity;
+                  if (qA !== qB) return qA - qB;
+                  const timeA = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+                  const timeB = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+                  return timeA - timeB;
                 })
                 .map(patient => (
                   <Surface key={patient.id} style={styles.queueItemCard}>
@@ -2386,7 +2735,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                           <Text style={styles.timeSlotBadgeText}>{patient.appointmentTime || '09:30 AM'}</Text>
                         </View>
 
-                        {patient.status === 'waiting' ? (
+                        {patient.status === 'waiting' || patient.status === 'booked' ? (
                           <TouchableOpacity
                             style={[styles.consultBtn, { backgroundColor: '#10b981' }]}
                             onPress={() => handleStartConsultation(patient.id, patient._type)}
@@ -2417,6 +2766,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             {patientsLoading ? (
               <ActivityIndicator color={COLORS.primary} style={{ marginVertical: 24 }} />
             ) : todayPatientsFiltered.filter(p => {
+              if (dashSelectedBranch !== 'All Branches' && normalizeBranchName(p.branchName || p.branchId) !== dashSelectedBranch) return false;
               if (!p.doctor) return false;
               const docNorm = normalizeDoctorName(userData?.name || '');
               const patDocNorm = normalizeDoctorName(p.doctor);
@@ -2430,12 +2780,21 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             ) : (
               todayPatientsFiltered
                 .filter(p => {
+                  if (dashSelectedBranch !== 'All Branches' && normalizeBranchName(p.branchName || p.branchId) !== dashSelectedBranch) return false;
                   if (!p.doctor) return false;
                   const docNorm = normalizeDoctorName(userData?.name || '');
                   const patDocNorm = normalizeDoctorName(p.doctor);
                   const isMine = patDocNorm && docNorm && (patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm));
                   const isCompleted = p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done';
                   return isMine && isCompleted;
+                })
+                .sort((a, b) => {
+                  const qA = typeof a.queueOrder === 'number' ? a.queueOrder : Infinity;
+                  const qB = typeof b.queueOrder === 'number' ? b.queueOrder : Infinity;
+                  if (qA !== qB) return qA - qB;
+                  const timeA = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+                  const timeB = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+                  return timeA - timeB;
                 })
                 .map(patient => (
                   <Surface key={patient.id} style={styles.queueItemCard}>
@@ -2761,7 +3120,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
               <Surface style={styles.branchStatsSection}>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.branchSectionTitleBold}>Branch Analytics Overview</Text>
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     style={styles.dropdownBtn}
                     onPress={() => setShowHRBranchModal(true)}
                   >
@@ -2775,7 +3134,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                 {/* Date Selector for Selected Date Stats */}
                 <View style={styles.dateSelectorRow}>
                   <Text style={styles.dateLabel}>Selected Date Stats:</Text>
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     style={styles.datePickerTrigger}
                     onPress={() => setShowHRDatePicker(true)}
                   >
@@ -2849,90 +3208,53 @@ const Dashboard = ({ navigation, setActiveTab }) => {
           <View style={[styles.paymentModalContent, { maxHeight: '85%' }]}>
             <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
 
-            {/* Header */}
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <Text style={styles.paymentModalTitle}>
-                {selectedPatientForPayment?._type === 'online' ? 'App Booking Payment' : 'Walk-in Payment'}
+              {/* Header */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Text style={styles.paymentModalTitle}>
+                  {selectedPatientForPayment?._type === 'online' ? 'App Booking Payment' : 'Walk-in Payment'}
+                </Text>
+                <TouchableOpacity onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}>
+                  <X size={20} color={COLORS.muted} />
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.paymentModalSub}>
+                Patient: {selectedPatientForPayment?.fullName || selectedPatientForPayment?.patientName || 'Unknown'}
               </Text>
-              <TouchableOpacity onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}>
-                <X size={20} color={COLORS.muted} />
-              </TouchableOpacity>
-            </View>
-            <Text style={styles.paymentModalSub}>
-              Patient: {selectedPatientForPayment?.fullName || selectedPatientForPayment?.patientName || 'Unknown'}
-            </Text>
 
-            {/* Amount Input */}
-            <View style={styles.amountInputRow}>
-              <Text style={styles.amountLabel}>Amount (₹):</Text>
-              <RNTextInput
-                style={{ fontSize: 20, fontWeight: '800', color: COLORS.text, borderBottomWidth: 2, borderColor: COLORS.secondary, width: 110, textAlign: 'center', paddingVertical: 2 }}
-                keyboardType="numeric"
-                value={String(feeAmount)}
-                onChangeText={(text) => { stopPolling(); setFeeAmount(Number(text) || 0); }}
-              />
-            </View>
-
-            {/* Segmented Control for Online App Bookings */}
-            {selectedPatientForPayment?._type === 'online' && (
-              <View style={{ flexDirection: 'row', backgroundColor: '#f1f5f9', borderRadius: 12, padding: 4, marginBottom: 12 }}>
-                <TouchableOpacity
-                  style={{ flex: 1, paddingVertical: 8, alignItems: 'center', backgroundColor: onlinePaymentTab === 'counter' ? '#ffffff' : 'transparent', borderRadius: 8, shadowColor: onlinePaymentTab === 'counter' ? '#000' : 'transparent', shadowOffset: { width: 0, height: 1 }, shadowOpacity: onlinePaymentTab === 'counter' ? 0.1 : 0, shadowRadius: 1, elevation: onlinePaymentTab === 'counter' ? 1 : 0 }}
-                  onPress={() => setOnlinePaymentTab('counter')}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: onlinePaymentTab === 'counter' ? COLORS.secondary : COLORS.muted }}>Collect at Counter</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={{ flex: 1, paddingVertical: 8, alignItems: 'center', backgroundColor: onlinePaymentTab === 'app' ? '#ffffff' : 'transparent', borderRadius: 8, shadowColor: onlinePaymentTab === 'app' ? '#000' : 'transparent', shadowOffset: { width: 0, height: 1 }, shadowOpacity: onlinePaymentTab === 'app' ? 0.1 : 0, shadowRadius: 1, elevation: onlinePaymentTab === 'app' ? 1 : 0 }}
-                  onPress={() => setOnlinePaymentTab('app')}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: onlinePaymentTab === 'app' ? COLORS.secondary : COLORS.muted }}>Send to Patient App</Text>
-                </TouchableOpacity>
+              {/* Amount Input */}
+              <View style={styles.amountInputRow}>
+                <Text style={styles.amountLabel}>Amount (₹):</Text>
+                <RNTextInput
+                  style={{ fontSize: 20, fontWeight: '800', color: COLORS.text, borderBottomWidth: 2, borderColor: COLORS.secondary, width: 110, textAlign: 'center', paddingVertical: 2 }}
+                  keyboardType="numeric"
+                  value={String(feeAmount)}
+                  onChangeText={(text) => { stopPolling(); setFeeAmount(Number(text) || 0); }}
+                />
               </View>
-            )}
 
-            {/* Modal payment body layout */}
-            {selectedPatientForPayment?._type === 'online' && onlinePaymentTab === 'app' ? (
-              /* SEND TO PATIENT APP FLOW */
-              <View>
-                <View style={{ backgroundColor: '#eff6ff', borderRadius: 12, padding: 12, marginVertical: 12 }}>
-                  <Text style={{ fontSize: 12, color: '#1e40af', fontWeight: '700', marginBottom: 4 }}>App Booking Flow</Text>
-                  <Text style={{ fontSize: 11, color: '#3b82f6', lineHeight: 16 }}>
-                    Click "Send to Patient" to notify the patient to pay ₹{feeAmount} via the Patient App. The patient will receive a payment notification and can pay via Razorpay.
-                  </Text>
-                </View>
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                  <Button
-                    mode="outlined"
-                    onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}
-                    style={{ flex: 1, borderColor: COLORS.border }}
-                    textColor={COLORS.muted}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    mode="contained"
-                    onPress={handleSendFeeToPatient}
-                    style={{ flex: 1.5, backgroundColor: COLORS.secondary }}
-                  >
-                    Send to Patient
-                  </Button>
-                </View>
-              </View>
-            ) : (
-              /* COLLECT AT COUNTER FLOW (Online or Walk-in) */
+              {/* Flat Payment Method Selection */}
               <View>
                 <Text style={[styles.methodLabel, { marginTop: 12 }]}>Payment Method:</Text>
-                <View style={styles.methodRow}>
-                  {[
-                    { id: 'cash', label: 'Cash' },
-                    { id: 'upi', label: 'Razorpay' },
-                    { id: 'card', label: 'Card' },
-                    { id: 'split', label: 'Split' }
-                  ].map((m) => (
+                <View style={[styles.methodRow, { flexWrap: 'wrap', gap: 8 }]}>
+                  {(() => {
+                    const methods = [
+                      { id: 'cash', label: 'Cash' },
+                      { id: 'upi', label: 'Razorpay' },
+                      { id: 'card', label: 'Card' },
+                      { id: 'split', label: 'Split' }
+                    ];
+                    if (selectedPatientForPayment?._type === 'online') {
+                      methods.push({ id: 'app', label: 'Patient App' });
+                    }
+                    return methods;
+                  })().map((m) => (
                     <TouchableOpacity
                       key={m.id}
-                      style={[styles.methodButton, paymentMethod === m.id && styles.methodButtonSelected]}
+                      style={[
+                        styles.methodButton,
+                        { flex: 1, minWidth: '45%' },
+                        paymentMethod === m.id && styles.methodButtonSelected
+                      ]}
                       onPress={() => { stopPolling(); setPaymentMethod(m.id); }}
                     >
                       <Text style={[styles.methodButtonText, paymentMethod === m.id && styles.methodButtonTextSelected]}>
@@ -2942,131 +3264,165 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                   ))}
                 </View>
 
-                {/* Split Payment Form Fields */}
-                {paymentMethod === 'split' && (
-                  <View style={{ backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, borderStyle: 'solid', borderWidth: 1, borderColor: '#cbd5e1', marginVertical: 12 }}>
-                    <Text style={{ fontSize: 13, color: COLORS.text, fontWeight: '700', marginBottom: 12 }}>Split Consultation Fee</Text>
-                    
-                    {/* Split 1 */}
-                    <View style={{ marginBottom: 12 }}>
-                      <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 6 }}>
-                        {['cash', 'upi', 'card'].map((m) => {
-                          const isActive = splitMethod1 === m;
-                          return (
-                            <TouchableOpacity
-                              key={`split1-${m}`}
-                              style={{ flex: 1, alignItems: 'center', backgroundColor: isActive ? '#3b82f6' : 'transparent', borderRadius: 6, paddingVertical: 4 }}
-                              onPress={() => setSplitMethod1(m)}
-                            >
-                              <Text style={{ fontSize: 10, fontWeight: '700', color: isActive ? '#ffffff' : '#64748b' }}>
-                                {m.toUpperCase()}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                      <RNTextInput
-                        placeholder={`Amount for ${splitMethod1.toUpperCase()}`}
-                        keyboardType="numeric"
-                        value={splitAmount1}
-                        onChangeText={(text) => {
-                          setSplitAmount1(text);
-                          const rem = Number(feeAmount) - (parseFloat(text) || 0);
-                          setSplitAmount2(rem > 0 ? String(rem) : '');
-                        }}
-                        style={{ height: 40, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
-                      />
-                    </View>
-
-                    {/* Split 2 */}
-                    <View style={{ marginBottom: 12 }}>
-                      <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 6 }}>
-                        {['cash', 'upi', 'card'].map((m) => {
-                          const isActive = splitMethod2 === m;
-                          return (
-                            <TouchableOpacity
-                              key={`split2-${m}`}
-                              style={{ flex: 1, alignItems: 'center', backgroundColor: isActive ? '#3b82f6' : 'transparent', borderRadius: 6, paddingVertical: 4 }}
-                              onPress={() => setSplitMethod2(m)}
-                            >
-                              <Text style={{ fontSize: 10, fontWeight: '700', color: isActive ? '#ffffff' : '#64748b' }}>
-                                {m.toUpperCase()}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                      <RNTextInput
-                        placeholder={`Amount for ${splitMethod2.toUpperCase()}`}
-                        keyboardType="numeric"
-                        value={splitAmount2}
-                        onChangeText={setSplitAmount2}
-                        style={{ height: 40, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
-                      />
-                    </View>
-
-                    {/* Summary Row */}
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, marginTop: 4 }}>
-                      <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.muted }}>Total Entered:</Text>
-                      <Text style={{ fontSize: 13, fontWeight: '800', color: Math.round(((parseFloat(splitAmount1) || 0) + (parseFloat(splitAmount2) || 0)) * 100) === Math.round(Number(feeAmount) * 100) ? '#10b981' : '#ef4444' }}>
-                        ₹{(parseFloat(splitAmount1) || 0) + (parseFloat(splitAmount2) || 0)} / ₹{feeAmount}
+                {/* Modal payment body layout */}
+                {paymentMethod === 'app' ? (
+                  /* SEND TO PATIENT APP FLOW */
+                  <View>
+                    <View style={{ backgroundColor: '#eff6ff', borderRadius: 12, padding: 12, marginVertical: 12 }}>
+                      <Text style={{ fontSize: 12, color: '#1e40af', fontWeight: '700', marginBottom: 4 }}>App Booking Flow</Text>
+                      <Text style={{ fontSize: 11, color: '#3b82f6', lineHeight: 16 }}>
+                        Click "Send to Patient" to notify the patient to pay ₹{feeAmount} via the Patient App. The patient will receive a payment notification and can pay via Razorpay.
                       </Text>
                     </View>
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                      <Button
+                        mode="outlined"
+                        onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}
+                        style={{ flex: 1, borderColor: COLORS.border }}
+                        textColor={COLORS.muted}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        mode="contained"
+                        onPress={handleSendFeeToPatient}
+                        style={{ flex: 1.5, backgroundColor: COLORS.secondary }}
+                      >
+                        Send to Patient
+                      </Button>
+                    </View>
                   </View>
-                )}
+                ) : (
+                  /* COLLECT AT COUNTER FLOW (Online or Walk-in) */
+                  <View>
 
-                {/* UPI Checkout Section */}
-                {paymentMethod === 'upi' && (
-                  <View style={{ alignItems: 'center', marginVertical: 12, backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, borderStyle: 'dashed', borderWidth: 1.5, borderColor: '#cbd5e1', justifyContent: 'center' }}>
-                    <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', fontWeight: '700', marginBottom: 8 }}>
-                      Pay using Razorpay Payment Gateway
-                    </Text>
-                    <Text style={{ fontSize: 10, color: '#94a3b8', textAlign: 'center', marginBottom: 16 }}>
-                      Launches secure checkouts for UPI QR and cards.
-                    </Text>
-                    <Button
-                      mode="contained"
-                      onPress={handleCompleteRzpCheckout}
-                      loading={processingRzp}
-                      style={{ borderRadius: 12, width: '100%', paddingVertical: 2 }}
-                      buttonColor={COLORS.secondary}
-                    >
-                      <Text style={{ fontWeight: '800', color: '#fff', fontSize: 13 }}>Launch Razorpay Checkout</Text>
-                    </Button>
-                  </View>
-                )}
 
-                {/* Action Buttons */}
-                <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-                  <Button
-                    mode="outlined"
-                    onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}
-                    style={{ flex: 1, borderColor: COLORS.border }}
-                    textColor={COLORS.muted}
-                  >
-                    Cancel
-                  </Button>
-                  {paymentMethod === 'upi' ? (
-                    <Button
-                      mode="contained"
-                      onPress={handleCompleteRzpCheckout}
-                      style={{ flex: 1.5, backgroundColor: COLORS.secondary }}
-                      loading={processingRzp}
-                    >
-                      Pay with Razorpay
-                    </Button>
-                  ) : (
-                    <Button
-                      mode="contained"
-                      onPress={() => handleQuickPayment(null, false)}
-                      style={{ flex: 1.5, backgroundColor: '#10b981' }}
-                    >
-                      Confirm Paid
-                    </Button>
+                  {/* Split Payment Form Fields */}
+                  {paymentMethod === 'split' && (
+                    <View style={{ backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, borderStyle: 'solid', borderWidth: 1, borderColor: '#cbd5e1', marginVertical: 12 }}>
+                      <Text style={{ fontSize: 13, color: COLORS.text, fontWeight: '700', marginBottom: 12 }}>Split Consultation Fee</Text>
+
+                      {/* Split 1 */}
+                      <View style={{ marginBottom: 12 }}>
+                        <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 6 }}>
+                          {['cash', 'upi', 'card'].map((m) => {
+                            const isActive = splitMethod1 === m;
+                            return (
+                              <TouchableOpacity
+                                key={`split1-${m}`}
+                                style={{ flex: 1, alignItems: 'center', backgroundColor: isActive ? '#3b82f6' : 'transparent', borderRadius: 6, paddingVertical: 4 }}
+                                onPress={() => setSplitMethod1(m)}
+                              >
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: isActive ? '#ffffff' : '#64748b' }}>
+                                  {m.toUpperCase()}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                        <RNTextInput
+                          placeholder={`Amount for ${splitMethod1.toUpperCase()}`}
+                          keyboardType="numeric"
+                          value={splitAmount1}
+                          onChangeText={(text) => {
+                            setSplitAmount1(text);
+                            const rem = Number(feeAmount) - (parseFloat(text) || 0);
+                            setSplitAmount2(rem > 0 ? String(rem) : '');
+                          }}
+                          style={{ height: 40, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
+                        />
+                      </View>
+
+                      {/* Split 2 */}
+                      <View style={{ marginBottom: 12 }}>
+                        <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 6 }}>
+                          {['cash', 'upi', 'card'].map((m) => {
+                            const isActive = splitMethod2 === m;
+                            return (
+                              <TouchableOpacity
+                                key={`split2-${m}`}
+                                style={{ flex: 1, alignItems: 'center', backgroundColor: isActive ? '#3b82f6' : 'transparent', borderRadius: 6, paddingVertical: 4 }}
+                                onPress={() => setSplitMethod2(m)}
+                              >
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: isActive ? '#ffffff' : '#64748b' }}>
+                                  {m.toUpperCase()}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                        <RNTextInput
+                          placeholder={`Amount for ${splitMethod2.toUpperCase()}`}
+                          keyboardType="numeric"
+                          value={splitAmount2}
+                          onChangeText={setSplitAmount2}
+                          style={{ height: 40, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
+                        />
+                      </View>
+
+                      {/* Summary Row */}
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, marginTop: 4 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.muted }}>Total Entered:</Text>
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: Math.round(((parseFloat(splitAmount1) || 0) + (parseFloat(splitAmount2) || 0)) * 100) === Math.round(Number(feeAmount) * 100) ? '#10b981' : '#ef4444' }}>
+                          ₹{(parseFloat(splitAmount1) || 0) + (parseFloat(splitAmount2) || 0)} / ₹{feeAmount}
+                        </Text>
+                      </View>
+                    </View>
                   )}
+
+                  {/* UPI Checkout Section */}
+                  {paymentMethod === 'upi' && (
+                    <View style={{ alignItems: 'center', marginVertical: 12, backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, borderStyle: 'dashed', borderWidth: 1.5, borderColor: '#cbd5e1', justifyContent: 'center' }}>
+                      <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', fontWeight: '700', marginBottom: 8 }}>
+                        Pay using Razorpay Payment Gateway
+                      </Text>
+                      <Text style={{ fontSize: 10, color: '#94a3b8', textAlign: 'center', marginBottom: 16 }}>
+                        Launches secure checkouts for UPI QR and cards.
+                      </Text>
+                      <Button
+                        mode="contained"
+                        onPress={handleCompleteRzpCheckout}
+                        loading={processingRzp}
+                        style={{ borderRadius: 12, width: '100%', paddingVertical: 2 }}
+                        buttonColor={COLORS.secondary}
+                      >
+                        <Text style={{ fontWeight: '800', color: '#fff', fontSize: 13 }}>Launch Razorpay Checkout</Text>
+                      </Button>
+                    </View>
+                  )}
+
+                  {/* Action Buttons */}
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                    <Button
+                      mode="outlined"
+                      onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}
+                      style={{ flex: 1, borderColor: COLORS.border }}
+                      textColor={COLORS.muted}
+                    >
+                      Cancel
+                    </Button>
+                    {paymentMethod === 'upi' ? (
+                      <Button
+                        mode="contained"
+                        onPress={handleCompleteRzpCheckout}
+                        style={{ flex: 1.5, backgroundColor: COLORS.secondary }}
+                        loading={processingRzp}
+                      >
+                        Pay with Razorpay
+                      </Button>
+                    ) : (
+                      <Button
+                        mode="contained"
+                        onPress={() => handleQuickPayment(null, false)}
+                        style={{ flex: 1.5, backgroundColor: '#10b981' }}
+                      >
+                        Confirm Paid
+                      </Button>
+                    )}
+                  </View>
                 </View>
+              )}
               </View>
-            )}
             </ScrollView>
           </View>
         </KeyboardAvoidingView>

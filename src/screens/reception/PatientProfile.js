@@ -6,7 +6,7 @@ import {
 import { Text, Surface, ActivityIndicator, Chip, Avatar } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { db } from '../../firebase';
-import { doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, getDoc, collection, query, where, getDocs, updateDoc, serverTimestamp, addDoc } from 'firebase/firestore';
 import {
   ChevronLeft, User, Phone, Mail, MapPin, Calendar, Clock,
   UserCheck, Clipboard, CheckCircle2, AlertCircle, IndianRupee,
@@ -71,6 +71,41 @@ const PatientProfile = ({ route, navigation }) => {
   // Lightbox States
   const [lightboxIndex, setLightboxIndex] = useState(-1);
   const [lightboxImages, setLightboxImages] = useState([]);
+
+  // Payment States
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('razorpay_qr');
+  const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [qrCodeGenerated, setQrCodeGenerated] = useState(false);
+
+  const handleCollectPayment = async () => {
+    setIsProcessingPayment(true);
+    try {
+      const collectionName = patient?._type === 'online' ? 'appointments' : 'patients';
+      const docRef = doc(db, collectionName, patientId);
+      await updateDoc(docRef, {
+        paymentStatus: 'paid',
+        paymentMethod: paymentMethod,
+        paymentCollectedAt: serverTimestamp(),
+        status: 'done', // Move to Completed Tab
+        updatedAt: serverTimestamp()
+      });
+      // also record transaction
+      await addDoc(collection(db, 'transactions'), {
+        type: 'consultation', patientId, patientName: patient?.fullName || 'Patient',
+        amount: patient?.paymentAmount || 500, method: paymentMethod,
+        recordedBy: 'Reception', timestamp: serverTimestamp()
+      });
+      Alert.alert('Success', 'Payment collected successfully!');
+      setShowPaymentModal(false);
+      fetchAll();
+    } catch (e) {
+      console.error(e);
+      Alert.alert('Error', 'Failed to collect payment');
+    } finally {
+      setIsProcessingPayment(false);
+    }
+  };
 
   // ── fetch ───────────────────────────────────────────────────────────────────
   const fetchAll = useCallback(async () => {
@@ -243,7 +278,27 @@ const PatientProfile = ({ route, navigation }) => {
 
           <View style={s.divider} />
 
-          {/* Contact details */}
+          {/* Actions for Receptionist */}
+          {patient?.status === 'completed' && patient?.paymentStatus !== 'paid' && (
+            <View style={{ marginBottom: 14 }}>
+              <TouchableOpacity
+                style={{
+                  backgroundColor: COLORS.secondary,
+                  paddingVertical: 12,
+                  borderRadius: 12,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+                onPress={() => setShowPaymentModal(true)}
+              >
+                <IndianRupee size={18} color="#fff" />
+                <Text style={{ color: '#fff', fontWeight: 'bold', fontSize: 14 }}>Collect Payment</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
           <View style={s.infoGrid}>
             <InfoRow icon={Phone}     label="Phone"   value={patient?.phone} />
             <InfoRow icon={Mail}      label="Email"   value={patient?.email} />
@@ -260,11 +315,11 @@ const PatientProfile = ({ route, navigation }) => {
         </Surface>
 
         {/* ── DIAGNOSIS NOTES (current visit) ──────────────── */}
-        {(patient?.diagnosisNotes || patient?.diagnosisDrawingUrl) && (
+        {(patient?.diagnosisNotes || patient?.prescriptionNotes || patient?.diagnosisDrawingUrl) && (
           <Surface style={s.card}>
             <SectionHead title="Diagnosis Notes" icon={FileText} color="#7c3aed" />
-            {patient?.diagnosisNotes ? (
-              <Text style={s.diagnosisText}>{patient.diagnosisNotes}</Text>
+            {(patient?.diagnosisNotes || patient?.prescriptionNotes) ? (
+              <Text style={s.diagnosisText}>{patient.diagnosisNotes || patient.prescriptionNotes}</Text>
             ) : null}
             {patient?.diagnosisDrawingUrl ? (
               <Image
@@ -292,9 +347,21 @@ const PatientProfile = ({ route, navigation }) => {
         )}
 
         {/* ── UPLOADED IMAGES ────────────────────────────────── */}
-        {uploadedImages.length > 0 && (
-          <Surface style={s.card}>
+        <Surface style={s.card}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <SectionHead title="Uploaded Images & Files" icon={ImageIcon} color="#db2777" />
+            {!(patient?.status === 'done' || patient?.paymentStatus === 'paid') && (
+              <TouchableOpacity
+                style={{ backgroundColor: COLORS.secondary + '20', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }}
+                onPress={() => {
+                  Alert.alert('Upload', 'Upload Physical Prescription feature triggered.');
+                }}
+              >
+                <Text style={{ color: COLORS.secondary, fontSize: 12, fontWeight: '700' }}>+ Upload</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+          {uploadedImages.length > 0 ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 4 }}>
               {uploadedImages.map((img, i) => (
                 <TouchableOpacity
@@ -310,8 +377,11 @@ const PatientProfile = ({ route, navigation }) => {
                 </TouchableOpacity>
               ))}
             </ScrollView>
-          </Surface>
-        )}
+          ) : (
+            <Text style={{ color: COLORS.muted, fontSize: 13, marginTop: 4 }}>No images uploaded yet.</Text>
+          )}
+        </Surface>
+
 
         {/* ── VISIT HISTORY ─────────────────────────────────── */}
         <Surface style={s.card}>
@@ -516,6 +586,65 @@ const PatientProfile = ({ route, navigation }) => {
             </View>
           </Modal>
         )}
+
+        {/* Payment Modal */}
+        <Modal visible={showPaymentModal} transparent animationType="slide">
+          <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
+            <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 40 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+                <Text style={{ fontSize: 18, fontWeight: '800' }}>Collect Payment</Text>
+                <TouchableOpacity onPress={() => setShowPaymentModal(false)}>
+                  <X size={24} color="#64748b" />
+                </TouchableOpacity>
+              </View>
+
+              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 20 }}>
+                {['razorpay_qr', 'cash', 'card'].map((method) => (
+                  <TouchableOpacity
+                    key={method}
+                    onPress={() => setPaymentMethod(method)}
+                    style={{ flex: 1, padding: 12, borderRadius: 12, borderWidth: 1, alignItems: 'center', 
+                      borderColor: paymentMethod === method ? COLORS.secondary : COLORS.border,
+                      backgroundColor: paymentMethod === method ? '#eff6ff' : '#fff'
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: paymentMethod === method ? COLORS.secondary : COLORS.muted }}>
+                      {method === 'razorpay_qr' ? 'UPI/Razorpay' : method.toUpperCase()}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {paymentMethod === 'razorpay_qr' ? (
+                <View style={{ alignItems: 'center', padding: 20, backgroundColor: '#f8fafc', borderRadius: 16, marginBottom: 20 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: COLORS.text, marginBottom: 12 }}>Scan to Pay ₹{patient?.paymentAmount || 500}</Text>
+                  <View style={{ width: 160, height: 160, backgroundColor: '#fff', borderWidth: 2, borderColor: '#e2e8f0', borderRadius: 12, justifyContent: 'center', alignItems: 'center' }}>
+                    <Image source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=upi://pay?pa=doctor@upi&pn=Clinic&am=${patient?.paymentAmount || 500}` }} style={{ width: 140, height: 140 }} />
+                  </View>
+                  <Text style={{ fontSize: 11, color: COLORS.secondary, marginTop: 12 }}>Waiting for confirmation...</Text>
+                </View>
+              ) : (
+                <View style={{ padding: 20, backgroundColor: '#f8fafc', borderRadius: 16, marginBottom: 20, alignItems: 'center' }}>
+                  <Text style={{ fontSize: 24, fontWeight: '800', color: COLORS.text }}>₹{patient?.paymentAmount || 500}</Text>
+                  <Text style={{ fontSize: 12, color: COLORS.muted, marginTop: 4 }}>Amount to be collected in {paymentMethod === 'cash' ? 'CASH' : 'CARD'}</Text>
+                </View>
+              )}
+
+              <TouchableOpacity
+                onPress={handleCollectPayment}
+                disabled={isProcessingPayment}
+                style={{ backgroundColor: COLORS.success, padding: 16, borderRadius: 12, alignItems: 'center', opacity: isProcessingPayment ? 0.7 : 1 }}
+              >
+                {isProcessingPayment ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>Mark as Paid</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
       </ScrollView>
     </SafeAreaView>
   );

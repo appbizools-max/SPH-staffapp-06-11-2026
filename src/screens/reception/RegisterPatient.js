@@ -3,7 +3,7 @@ import { View, StyleSheet, ScrollView, TouchableOpacity, Image, Alert, Platform,
 import { Text, Surface, TextInput, Button, Avatar, RadioButton, IconButton, Badge, Menu, Divider } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { db, auth } from '../../firebase';
-import { collection, getDocs, query, where, addDoc, serverTimestamp, doc, updateDoc, increment } from 'firebase/firestore';
+import { collection, getDocs, query, where, addDoc, serverTimestamp, doc, updateDoc, increment, limit } from 'firebase/firestore';
 import {
   User, Phone, Mail, Megaphone, BookOpen,
   Calendar as CalendarIcon, MapPin, Search,
@@ -14,15 +14,8 @@ import {
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useAuth } from '../../context/AuthContext';
 import RazorpayCheckout from 'react-native-razorpay';
-import {
-  scheduleWalkInBookingNotification,
-  scheduleWalkInPaymentNotification,
-  registerForPushNotificationsAsync
-} from '../../utils/notificationHelper';
-
-// Configure your Razorpay Keys here for direct walk-in payments:
-const RAZORPAY_KEY_ID = 'rzp_test_SvVDajnY9Rt7H3';
-const RAZORPAY_KEY_SECRET = '29fAlDTfkRnB00t2FKv5GAlK';
+import { scheduleWalkInBookingNotification } from '../../utils/notificationHelper';
+import { generateRegistrationId } from '../../utils/idGenerator';
 
 const COLORS = {
   primary: '#0ea5e9',
@@ -38,10 +31,10 @@ const SIZES = {
   padding: 16,
 };
 
-import { 
-  scheduleBookingSuccessNotification, 
+import {
+  scheduleBookingSuccessNotification,
   scheduleAppointmentReminder,
-  schedulePaymentSuccessNotification 
+  schedulePaymentSuccessNotification
 } from '../../utils/notificationHelper';
 
 const DOCTOR_SCHEDULES = {
@@ -50,11 +43,11 @@ const DOCTOR_SCHEDULES = {
     name: 'Dr. Prashanth K Vaidya',
     specialty: 'Homeopathic Physician',
     image: 'https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?auto=format&fit=crop&q=80&w=300',
-    branches: ['KPHB', 'CHNR', 'Nallagandla'],
+    branches: ['KPHB', 'Chandnagar', 'Nallagandla'],
     timings: [
       { branch: 'KPHB', dayOfWeek: [1, 3, 5, 6], intervals: [['12:30', '14:00'], ['17:00', '19:00']] }, // Mon, Wed, Fri, Sat
-      { branch: 'CHNR', dayOfWeek: [1, 3, 5, 6], intervals: [['10:00', '12:00'], ['20:00', '22:30']] }, // Mon, Wed, Fri, Sat
-      { branch: 'CHNR', dayOfWeek: [0], intervals: [['11:00', '13:00']] }, // Sun
+      { branch: 'Chandnagar', dayOfWeek: [1, 3, 5, 6], intervals: [['10:00', '12:00'], ['20:00', '22:30']] }, // Mon, Wed, Fri, Sat
+      { branch: 'Chandnagar', dayOfWeek: [0], intervals: [['11:00', '13:00']] }, // Sun
       { branch: 'Nallagandla', dayOfWeek: [4], intervals: [['11:00', '14:00'], ['18:00', '22:00']] }, // Thu
       { branch: 'Nallagandla', dayOfWeek: [0], intervals: [['18:00', '23:00']] } // Sun
     ]
@@ -64,9 +57,9 @@ const DOCTOR_SCHEDULES = {
     name: 'Dr. CH. Rama Krishna',
     specialty: 'Homeopathic Physician',
     image: 'https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&q=80&w=300',
-    branches: ['DSNR', 'Nallagandla'],
+    branches: ['Dilshuknagar', 'Nallagandla'],
     timings: [
-      { branch: 'DSNR', dayOfWeek: [0, 1, 2, 3, 4], intervals: [['10:00', '14:00'], ['17:00', '20:00']] }, // Sun - Thu
+      { branch: 'Dilshuknagar', dayOfWeek: [0, 1, 2, 3, 4], intervals: [['10:00', '14:00'], ['17:00', '20:00']] }, // Sun - Thu
       { branch: 'Nallagandla', dayOfWeek: [5, 6], intervals: [['10:00', '20:00']] } // Fri, Sat
     ]
   },
@@ -87,13 +80,13 @@ const DOCTOR_SCHEDULES = {
     name: 'Dr. Padma Priya',
     specialty: 'Homeopathic Physician',
     image: 'https://images.unsplash.com/photo-1559839734-2b71f153678e?auto=format&fit=crop&q=80&w=300',
-    branches: ['Nallagandla', 'CHNR'],
+    branches: ['Nallagandla', 'Chandnagar'],
     timings: [
       { branch: 'Nallagandla', dayOfWeek: [2, 3], intervals: [['10:00', '20:00']] }, // Tue, Wed
       { branch: 'Nallagandla', dayOfWeek: [0], intervals: [['10:00', '17:00']] }, // Sun
-      { branch: 'CHNR', dayOfWeek: [1, 5], intervals: [['12:00', '20:00']] }, // Mon, Fri
-      { branch: 'CHNR', dayOfWeek: [0], intervals: [['17:30', '20:00']] }, // Sun
-      { branch: 'CHNR', dayOfWeek: [4], intervals: [['10:00', '20:00']] } // Thu
+      { branch: 'Chandnagar', dayOfWeek: [1, 5], intervals: [['12:00', '20:00']] }, // Mon, Fri
+      { branch: 'Chandnagar', dayOfWeek: [0], intervals: [['17:30', '20:00']] }, // Sun
+      { branch: 'Chandnagar', dayOfWeek: [4], intervals: [['10:00', '20:00']] } // Thu
     ]
   }
 };
@@ -102,10 +95,10 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   const { userData } = useAuth();
 
   // Form State
-  const [patientData, setPatientData] = useState({
+  const initialPatientData = {
     fullName: userData?.fullName || '',
     patientName: '',
-    regID: 'RK/DSNR/0001',
+    regID: 'RK/Dilshuknagar/0001',
     phone: userData?.phone || '',
     email: userData?.email || '',
     source: '',
@@ -115,7 +108,18 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
     branch: null,
     doctor: null,
     timeSlot: null
-  });
+  };
+  const [patientData, setPatientData] = useState(initialPatientData);
+
+  const resetForm = () => {
+    setPatientData(initialPatientData);
+    setSearchDoctor('');
+    setAvailableSlots([]);
+    setGlobalSearchText('');
+    setGlobalSearchResults([]);
+    setSelectedAppointment(null);
+    setBookingMode('new');
+  };
 
   // UI State
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -135,7 +139,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   const [paymentSuccessData, setPaymentSuccessData] = useState(null);
   const [showSuccessScreen, setShowSuccessScreen] = useState(false);
 
-  const stopRzpPolling = () => {};
+  const stopRzpPolling = () => { };
   const [processingRzp, setProcessingRzp] = useState(false);
 
   const handleCompleteRzpCheckout = async () => {
@@ -210,18 +214,74 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       snap.forEach(d => {
         const data = d.data();
         if (data.status !== 'completed' && data.status !== 'done') {
-           if (userData?.branchId) {
-             if (data.branchId === userData.branchId || data.branchName === userData.branchName) {
-               apps.push({ id: d.id, ...data });
-             }
-           } else {
-             apps.push({ id: d.id, ...data });
-           }
+          if (userData?.branchId) {
+            if (data.branchId === userData.branchId || data.branchName === userData.branchName) {
+              apps.push({ id: d.id, ...data });
+            }
+          } else {
+            apps.push({ id: d.id, ...data });
+          }
         }
       });
       setExistingAppointments(apps);
     } catch (e) {
       console.error("Error fetching appointments:", e);
+    }
+  };
+
+  // Global Patient Search
+  const [globalSearchText, setGlobalSearchText] = useState('');
+  const [globalSearchResults, setGlobalSearchResults] = useState([]);
+  const [isSearchingGlobal, setIsSearchingGlobal] = useState(false);
+
+  const handleSearchPatient = async (text) => {
+    setGlobalSearchText(text);
+    if (!text || text.trim().length < 3) {
+      setGlobalSearchResults([]);
+      return;
+    }
+    setIsSearchingGlobal(true);
+    try {
+      const results = [];
+      
+      if (/^\d+$/.test(text)) {
+        const q1 = query(collection(db, 'patients'), where('phone', '>=', text), where('phone', '<=', text + '\uf8ff'), limit(10));
+        const snap1 = await getDocs(q1);
+        snap1.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
+      } else {
+        const textLower = text.toLowerCase();
+        const textUpper = text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
+        const textAllUpper = text.toUpperCase();
+        
+        const q1 = query(collection(db, 'patients'), where('fullName', '>=', textUpper), where('fullName', '<=', textUpper + '\uf8ff'), limit(10));
+        const snap1 = await getDocs(q1);
+        snap1.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
+        
+        if (results.length === 0) {
+          const q2 = query(collection(db, 'patients'), where('fullName', '>=', textLower), where('fullName', '<=', textLower + '\uf8ff'), limit(5));
+          const snap2 = await getDocs(q2);
+          snap2.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
+        }
+        if (results.length === 0) {
+          const q3 = query(collection(db, 'patients'), where('fullName', '>=', textAllUpper), where('fullName', '<=', textAllUpper + '\uf8ff'), limit(5));
+          const snap3 = await getDocs(q3);
+          snap3.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
+        }
+      }
+      
+      const uniqueResults = [];
+      const phones = new Set();
+      results.forEach(r => {
+        if (!phones.has(r.phone)) {
+          phones.add(r.phone);
+          uniqueResults.push(r);
+        }
+      });
+      setGlobalSearchResults(uniqueResults);
+    } catch (e) {
+      console.log('Search error', e);
+    } finally {
+      setIsSearchingGlobal(false);
     }
   };
 
@@ -231,9 +291,8 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       try {
         const q = query(collection(db, 'users'), where('role', '==', 'doctor'));
         const snap = await getDocs(q);
-        
+
         const list = [];
-        const matchedHardcodedKeys = new Set();
         const normalizeName = (name) => {
           return name.toLowerCase().replace(/^dr\.\s*/, '').replace(/^dr\s*/, '').replace(/[^a-z0-9]/g, '');
         };
@@ -241,70 +300,83 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         snap.forEach(doc => {
           const u = doc.data();
           const docName = u.name || '';
-          
+
           // Check if doctor matches one of our hardcoded templates (case-insensitive robust name check)
           const matchedKey = Object.keys(DOCTOR_SCHEDULES).find(key => {
             const hDoc = DOCTOR_SCHEDULES[key];
             return normalizeName(hDoc.name) === normalizeName(docName);
           });
 
+          let doctorData = {};
           if (matchedKey) {
-            matchedHardcodedKeys.add(matchedKey);
-            list.push({
+            doctorData = {
               ...DOCTOR_SCHEDULES[matchedKey],
               id: doc.id,
               name: docName || DOCTOR_SCHEDULES[matchedKey].name,
               consultationFee: u.consultationFee !== undefined ? Number(u.consultationFee) : 600
-            });
+            };
           } else {
-            const branch = u.branchName || 'Nallagandla';
-            list.push({
+             const doctorBranches = u.branchName ? [u.branchName] : ['KPHB', 'Chandnagar', 'Nallagandla', 'Dilshuknagar'];
+            const timings = doctorBranches.map(brName => ({
+              branch: brName,
+              dayOfWeek: [0, 1, 2, 3, 4, 5, 6],
+              intervals: [['10:00', '14:00'], ['17:00', '20:00']]
+            }));
+            doctorData = {
               id: doc.id,
               name: docName,
               specialty: u.specialty || 'Homeopathic Physician',
               image: u.image || 'https://images.unsplash.com/photo-1559839734-2b71f153678e?auto=format&fit=crop&q=80&w=300',
-              branches: [branch],
+              branches: doctorBranches,
               consultationFee: u.consultationFee !== undefined ? Number(u.consultationFee) : 600,
-              timings: [
-                { branch: branch, dayOfWeek: [0, 1, 2, 3, 4, 5, 6], intervals: [['10:00', '14:00'], ['17:00', '20:00']] }
-              ]
-            });
+              timings: timings
+            };
           }
-        });
 
-        // Add any hardcoded doctors that were not matched in Firestore to prevent empty dropdown lists
-        Object.keys(DOCTOR_SCHEDULES).forEach(key => {
-          if (!matchedHardcodedKeys.has(key)) {
-            list.push({
-              ...DOCTOR_SCHEDULES[key],
-              consultationFee: 600
-            });
+          // If the Firestore document has custom schedules/timings configured, prioritize them!
+          if (u.timings && Array.isArray(u.timings) && u.timings.length > 0) {
+            const customBranches = [...new Set(u.timings.map(t => t.branch))];
+            doctorData.timings = u.timings;
+            doctorData.branches = customBranches;
           }
-        });
 
+          list.push(doctorData);
+        });
         setDoctors(list);
       } catch (error) {
         console.error("Error fetching doctors from database:", error);
-        setDoctors(Object.values(DOCTOR_SCHEDULES));
+        setDoctors([]);
       }
     };
-
     fetchFirestoreDoctors();
   }, []);
-
   // 1. Initial Doctor Setup from Navigation Param
   useEffect(() => {
     const routeDoctorId = route?.params?.doctorId;
     if (routeDoctorId && DOCTOR_SCHEDULES[routeDoctorId]) {
       const doc = DOCTOR_SCHEDULES[routeDoctorId];
+      const branchVal = userData?.role === 'receptionist' ? (userData.branchName || userData.branchId) : null;
       setPatientData(prev => ({
         ...prev,
         doctor: doc,
-        branch: null,
+        branch: branchVal ? { id: branchVal, name: branchVal } : null,
         timeSlot: null
       }));
     }
-  }, [route?.params?.doctorId]);
+  }, [route?.params?.doctorId, userData]);
+
+  // Pre-populate branch for receptionist when userData loads
+  useEffect(() => {
+    if (userData && userData.role === 'receptionist') {
+      const branchVal = userData.branchName || userData.branchId;
+      if (branchVal) {
+        setPatientData(prev => ({
+          ...prev,
+          branch: { id: branchVal, name: branchVal }
+        }));
+      }
+    }
+  }, [userData]);
 
   // 2. Dynamic slots listener
   useEffect(() => {
@@ -330,31 +402,47 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   }, [patientData.doctor]);
   const generateSlotsForSelected = (doctor, branchName, date) => {
     if (!doctor || !branchName || !date) return [];
-    
+
     const day = date.getDay();
-    const docSched = DOCTOR_SCHEDULES[doctor.id] || doctor;
+    const docSched = (doctor && doctor.timings) ? doctor : (DOCTOR_SCHEDULES[doctor.id] || doctor);
     if (!docSched) return [];
-    
-    // Find matching schedule timing object
-    const dayTimings = docSched.timings.filter(t => t.branch.toUpperCase() === branchName.toUpperCase() && t.dayOfWeek.includes(day));
+
+    // Find matching schedule timing object supporting both schemas
+    const dayTimings = [];
+    (docSched.timings || []).forEach(t => {
+      if (t.branch.toUpperCase() !== branchName.toUpperCase()) return;
+      if (t.daySchedule) {
+        const ivs = t.daySchedule[day] || t.daySchedule[String(day)] || [];
+        if (ivs.length > 0) {
+          dayTimings.push({ intervals: ivs });
+        }
+      } else if (t.dayOfWeek && t.dayOfWeek.includes(day)) {
+        dayTimings.push({ intervals: t.intervals });
+      }
+    });
+
     if (dayTimings.length === 0) return [];
-    
+
     const slots = [];
     dayTimings.forEach(t => {
-      t.intervals.forEach(([startStr, endStr]) => {
+      t.intervals.forEach(iv => {
+        // Firestore stores as {start,end} objects; legacy data may be [start,end] arrays
+        const startStr = Array.isArray(iv) ? iv[0] : iv.start;
+        const endStr   = Array.isArray(iv) ? iv[1] : iv.end;
+        if (!startStr || !endStr) return;
         const [startHour, startMin] = startStr.split(':').map(Number);
         const [endHour, endMin] = endStr.split(':').map(Number);
-        
+
         let currentHour = startHour;
         let currentMin = startMin;
-        
+
         while (currentHour < endHour || (currentHour === endHour && currentMin < endMin)) {
           const period = currentHour >= 12 ? 'PM' : 'AM';
           const displayHour = currentHour > 12 ? currentHour - 12 : (currentHour === 0 ? 12 : currentHour);
           const formattedTime = `${displayHour.toString().padStart(2, '0')}:${currentMin.toString().padStart(2, '0')} ${period}`;
-          
+
           slots.push(formattedTime);
-          
+
           // Increment by 15 mins
           currentMin += 15;
           if (currentMin >= 60) {
@@ -364,27 +452,38 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         }
       });
     });
-    
+
     return slots;
   };
 
   const getOtherBranchAvailability = (doctor, selectedBranchName, date) => {
     if (!doctor || !date || !selectedBranchName) return '';
     const day = date.getDay();
-    const docSched = DOCTOR_SCHEDULES[doctor.id] || doctor;
+    const docSched = (doctor && doctor.timings) ? doctor : (DOCTOR_SCHEDULES[doctor.id] || doctor);
     if (!docSched || !docSched.timings) return '';
 
     const weekdayName = date.toLocaleDateString('en-US', { weekday: 'long' });
 
     // Find other branches where the doctor is available on this day
-    const availableOtherBranches = docSched.timings.filter(t => 
-      t.branch.toUpperCase() !== selectedBranchName.toUpperCase() && 
-      t.dayOfWeek.includes(day)
-    );
+    const availableOtherBranches = [];
+    docSched.timings.forEach(t => {
+      if (t.branch.toUpperCase() === selectedBranchName.toUpperCase()) return;
+      if (t.daySchedule) {
+        const ivs = t.daySchedule[day] || t.daySchedule[String(day)] || [];
+        if (ivs.length > 0) {
+          availableOtherBranches.push({ branch: t.branch, intervals: ivs });
+        }
+      } else if (t.dayOfWeek && t.dayOfWeek.includes(day)) {
+        availableOtherBranches.push({ branch: t.branch, intervals: t.intervals });
+      }
+    });
 
     if (availableOtherBranches.length > 0) {
       const branchStrings = availableOtherBranches.map(t => {
-        const intervalsStr = t.intervals.map(([start, end]) => {
+        const intervalsStr = t.intervals.map(iv => {
+          // Handle both {start,end} object and [start,end] array from Firestore
+          const start = Array.isArray(iv) ? iv[0] : iv.start;
+          const end   = Array.isArray(iv) ? iv[1] : iv.end;
           const formatTimeStr = (tStr) => {
             const [h, m] = tStr.split(':').map(Number);
             const period = h >= 12 ? 'PM' : 'AM';
@@ -404,12 +503,23 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       if (!allWorkDays[t.branch]) {
         allWorkDays[t.branch] = [];
       }
-      t.dayOfWeek.forEach(d => {
-        const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        if (!allWorkDays[t.branch].includes(days[d])) {
-          allWorkDays[t.branch].push(days[d]);
-        }
-      });
+      const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+      if (t.daySchedule) {
+        [0, 1, 2, 3, 4, 5, 6].forEach(d => {
+          const ivs = t.daySchedule[d] || t.daySchedule[String(d)] || [];
+          if (ivs.length > 0) {
+            if (!allWorkDays[t.branch].includes(days[d])) {
+              allWorkDays[t.branch].push(days[d]);
+            }
+          }
+        });
+      } else if (t.dayOfWeek) {
+        t.dayOfWeek.forEach(d => {
+          if (!allWorkDays[t.branch].includes(days[d])) {
+            allWorkDays[t.branch].push(days[d]);
+          }
+        });
+      }
     });
 
     const generalSchedules = Object.keys(allWorkDays).map(brName => {
@@ -447,7 +557,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       });
 
       const today = new Date();
-      const isSelectedDateToday = 
+      const isSelectedDateToday =
         patientData.date.getDate() === today.getDate() &&
         patientData.date.getMonth() === today.getMonth() &&
         patientData.date.getFullYear() === today.getFullYear();
@@ -494,7 +604,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
 
     // Check if the selected slot is in the past
     const today = new Date();
-    const isSelectedDateToday = 
+    const isSelectedDateToday =
       patientData.date.getDate() === today.getDate() &&
       patientData.date.getMonth() === today.getMonth() &&
       patientData.date.getFullYear() === today.getFullYear();
@@ -542,29 +652,60 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
 
         // Also update patient document if it exists and is a walk-in record created by reception
         if (selectedAppointment.patientId && selectedAppointment.patientId !== 'WALKIN_USER') {
-           try {
-             const pRef = doc(db, 'patients', selectedAppointment.patientId);
-             await updateDoc(pRef, {
-               appointmentDate: patientData.date.toLocaleDateString('en-GB'),
-               appointmentTime: patientData.timeSlot,
-               doctor: patientData.doctor.name,
-               branchId: patientData.branch.id,
-               branchName: patientData.branch.name,
-               modeOfConsultation: patientData.modeOfConsultation || 'In-Clinic'
-             });
-           } catch(e) {
-             console.log('Patient doc update failed:', e);
-           }
+          try {
+            const pRef = doc(db, 'patients', selectedAppointment.patientId);
+            await updateDoc(pRef, {
+              appointmentDate: patientData.date.toLocaleDateString('en-GB'),
+              appointmentTime: patientData.timeSlot,
+              doctor: patientData.doctor.name,
+              branchId: patientData.branch.id,
+              branchName: patientData.branch.name,
+              modeOfConsultation: patientData.modeOfConsultation || 'In-Clinic'
+            });
+          } catch (e) {
+            console.log('Patient doc update failed:', e);
+          }
         }
 
         Alert.alert('Success', 'Appointment rescheduled successfully!');
+        resetForm();
         if (setActiveTab) setActiveTab('Dashboard'); else navigation.goBack();
         setLoading(false);
         return;
       }
 
+      // Calculate queueOrder by querying existing walk-ins and online appointments for this doctor, branch, and date
+      let nextQueueOrder = 1;
+      try {
+        const enGbDateStr = patientData.date.toLocaleDateString('en-GB');
+        const qPatients = query(
+          collection(db, 'patients'),
+          where('appointmentDate', '==', enGbDateStr),
+          where('branchId', '==', patientData.branch.id),
+          where('doctor', '==', patientData.doctor.name)
+        );
+        const qAppointments = query(
+          collection(db, 'appointments'),
+          where('dateString', '==', dateString),
+          where('branchId', '==', patientData.branch.id),
+          where('doctorId', '==', patientData.doctor.id)
+        );
+
+        const [snapPatients, snapAppointments] = await Promise.all([
+          getDocs(qPatients),
+          getDocs(qAppointments)
+        ]);
+
+        nextQueueOrder = snapPatients.size + snapAppointments.size + 1;
+      } catch (err) {
+        console.error('Error calculating queue order:', err);
+      }
+
+      const branchForId = patientData.branch.name || patientData.branch.id || 'KPHB';
+      const regId = await generateRegistrationId(branchForId);
+
       const appointmentData = {
-        patientId: auth.currentUser?.uid || 'WALKIN_USER', // For walkins, we don't have auth user necessarily
+        patientId: auth.currentUser?.uid || 'WALKIN_USER',
         patientName: patientData.patientName,
         phone: patientData.phone,
         email: patientData.email,
@@ -582,11 +723,14 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         status: 'confirmed',
         paymentStatus: 'pending',
         paymentId: 'WALKIN_PENDING',
+        registrationId: regId,
         amountPaid: 0,
         createdAt: serverTimestamp(),
         bookedAt: serverTimestamp(), // Ensuring backward parity
+        checkedInAt: serverTimestamp(), // Set checkedInAt to prevent duplicates on dashboard
         source: patientData.source || 'Walk-in',
-        modeOfConsultation: patientData.modeOfConsultation || 'In-Clinic'
+        modeOfConsultation: patientData.modeOfConsultation || 'In-Clinic',
+        queueOrder: nextQueueOrder
       };
 
       // 1. Create Patient Walk-in record
@@ -606,8 +750,10 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         registeredBy: userData?.name || 'Reception',
         status: 'waiting',
         paymentStatus: 'pending',
+        registrationId: regId,
         rewardPoints: 0,
-        createdAt: serverTimestamp()
+        createdAt: serverTimestamp(),
+        queueOrder: nextQueueOrder
       });
 
       // Override patientId with the newly created walk-in patient ID
@@ -641,11 +787,13 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
           formattedDateStr,
           patientData.timeSlot || ''
         );
-      } catch (notifErr) {
+        } catch (notifErr) {
         console.warn('Walk-in booking notification error:', notifErr);
       }
 
-      // Instead of exiting, open checkout modal sheet
+      Alert.alert('Success', 'Appointment booked successfully!');
+      // Instead of opening payment right away, ask if they want to pay now or later (or just show the checkout modal)
+      // Since it's a walk-in, the receptionist is booking it. Let's open the payment modal.
       setCheckoutModalVisible(true);
     } catch (error) {
       Alert.alert('Error', 'Failed to book appointment.');
@@ -657,6 +805,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   const handleDirectPayLater = () => {
     setCheckoutModalVisible(false);
     Alert.alert('Booking Saved', 'Appointment booked. Payment is pending.');
+    resetForm();
     if (setActiveTab) {
       setActiveTab('Dashboard');
     } else {
@@ -667,6 +816,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   const handleSuccessClose = () => {
     setCheckoutModalVisible(false);
     setShowSuccessScreen(false);
+    resetForm();
     if (setActiveTab) {
       setActiveTab('Dashboard');
     } else {
@@ -836,6 +986,57 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
             <Image source={{ uri: 'https://img.freepik.com/free-vector/hospital-building-concept-illustration_114360-8440.jpg' }} style={styles.bannerImage} resizeMode="contain" />
           </Surface>
 
+          {/* Global Search Bar */}
+          <Surface style={{ marginHorizontal: 20, marginBottom: 16, borderRadius: 24, elevation: 2, backgroundColor: '#fff' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, height: 48 }}>
+              <Search size={20} color="#94a3b8" />
+              <RNTextInput
+                style={{ flex: 1, marginLeft: 12, fontSize: 15, color: '#1e293b' }}
+                placeholder="Search global patients by name or phone..."
+                placeholderTextColor="#94a3b8"
+                value={globalSearchText}
+                onChangeText={handleSearchPatient}
+              />
+              {isSearchingGlobal && <ActivityIndicator size="small" color="#0ea5e9" />}
+              {globalSearchText.length > 0 && !isSearchingGlobal && (
+                <TouchableOpacity onPress={() => { setGlobalSearchText(''); setGlobalSearchResults([]); }}>
+                  <X size={20} color="#94a3b8" />
+                </TouchableOpacity>
+              )}
+            </View>
+          </Surface>
+
+          {/* Search Results Dropdown */}
+          {globalSearchResults.length > 0 && (
+            <Surface style={{ marginHorizontal: 20, marginBottom: 16, borderRadius: 12, elevation: 3, backgroundColor: '#fff', maxHeight: 200 }}>
+              <ScrollView keyboardShouldPersistTaps="handled">
+                {globalSearchResults.map((patient, index) => (
+                  <TouchableOpacity
+                    key={index}
+                    style={{ padding: 12, borderBottomWidth: index === globalSearchResults.length - 1 ? 0 : 1, borderBottomColor: '#f1f5f9', flexDirection: 'row', alignItems: 'center' }}
+                    onPress={() => {
+                      setPatientData(prev => ({
+                        ...prev,
+                        patientName: patient.fullName || '',
+                        phone: patient.phone || '',
+                        email: patient.email || '',
+                        source: patient.source || 'Walk-in',
+                      }));
+                      setGlobalSearchText('');
+                      setGlobalSearchResults([]);
+                    }}
+                  >
+                    <Avatar.Text size={36} label={(patient.fullName || 'P').substring(0,2).toUpperCase()} style={{ backgroundColor: '#e0f2fe' }} labelStyle={{ color: '#0ea5e9', fontSize: 12, fontWeight: 'bold' }} />
+                    <View style={{ marginLeft: 12, flex: 1 }}>
+                      <Text style={{ fontWeight: '600', color: '#1e293b', fontSize: 14 }}>{patient.fullName}</Text>
+                      <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>{patient.phone} • {patient.branchName || 'Unknown Branch'}</Text>
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </Surface>
+          )}
+
           {/* Section 0: Select Appointment (Reschedule Mode) */}
           {bookingMode === 'reschedule' && (
             <Surface style={styles.sectionCard}>
@@ -862,9 +1063,9 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                 >
                   <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={true}>
                     {existingAppointments.map((appt) => (
-                      <Menu.Item 
-                        key={appt.id} 
-                        onPress={() => { 
+                      <Menu.Item
+                        key={appt.id}
+                        onPress={() => {
                           setSelectedAppointment(appt);
                           setPatientData(prev => ({
                             ...prev,
@@ -875,9 +1076,9 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                             source: appt.source || '',
                             modeOfConsultation: appt.modeOfConsultation || 'In-Clinic'
                           }));
-                          toggleMenu('appointment'); 
-                        }} 
-                        title={`${appt.patientName || appt.fullName} (${appt.dateString})`} 
+                          toggleMenu('appointment');
+                        }}
+                        title={`${appt.patientName || appt.fullName} (${appt.dateString})`}
                         titleStyle={{ color: '#000000', fontWeight: '500', fontSize: 13 }}
                       />
                     ))}
@@ -893,19 +1094,19 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
             <View style={styles.inputRow}>
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Patient Name</Text>
-                <TextInput placeholder="Enter patient's name" value={patientData.patientName} onChangeText={(text) => setPatientData({ ...patientData, patientName: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <User size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholder="Enter patient's name" value={patientData.patientName} onChangeText={(text) => setPatientData({ ...patientData, patientName: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <User size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
             </View>
 
             <View style={[styles.inputRow, { marginTop: 16 }]}>
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Phone (+91)</Text>
-                <TextInput placeholder="Phone" value={patientData.phone} onChangeText={(text) => setPatientData({ ...patientData, phone: text })} mode="outlined" keyboardType="phone-pad" style={styles.input} left={<TextInput.Icon icon={() => <Phone size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholder="Phone" value={patientData.phone} onChangeText={(text) => setPatientData({ ...patientData, phone: text })} mode="outlined" keyboardType="phone-pad" style={styles.input} left={<TextInput.Icon icon={() => <Phone size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
               <View style={styles.spacer} />
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Email Address</Text>
-                <TextInput placeholder="Email" value={patientData.email} onChangeText={(text) => setPatientData({ ...patientData, email: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <Mail size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholder="Email" value={patientData.email} onChangeText={(text) => setPatientData({ ...patientData, email: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <Mail size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
             </View>
 
@@ -986,7 +1187,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
             <View style={styles.inputRow}>
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Subject</Text>
-                <TextInput placeholder="Enter subject" value={patientData.subject} onChangeText={(text) => setPatientData({ ...patientData, subject: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <BookOpen size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholder="Enter subject" value={patientData.subject} onChangeText={(text) => setPatientData({ ...patientData, subject: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <BookOpen size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
               <View style={styles.spacer} />
               <View style={styles.flex1}>
@@ -1021,14 +1222,34 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                 }
               >
                 <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={true}>
-                  {doctors.map((doc) => (
-                    <Menu.Item 
-                      key={doc.id} 
-                      onPress={() => { setPatientData({ ...patientData, doctor: doc, branch: null, timeSlot: null }); toggleMenu('doctor'); }} 
-                      title={doc.name} 
-                      titleStyle={{ color: '#000000', fontWeight: '500', fontSize: 13 }}
-                    />
-                  ))}
+                  {doctors
+                    .filter((doc) => {
+                      if (userData?.role === 'receptionist') {
+                        const recBranch = userData.branchName || userData.branchId;
+                        if (!recBranch) return true;
+                        return doc.branches && doc.branches.some(b => b && b.toLowerCase() === recBranch.toLowerCase());
+                      }
+                      return true;
+                    })
+                    .map((doc) => (
+                      <Menu.Item
+                        key={doc.id}
+                        onPress={() => {
+                          const branchVal = userData?.role === 'receptionist'
+                            ? (userData.branchName || userData.branchId)
+                            : null;
+                          setPatientData({
+                            ...patientData,
+                            doctor: doc,
+                            branch: branchVal ? { id: branchVal, name: branchVal } : null,
+                            timeSlot: null
+                          });
+                          toggleMenu('doctor');
+                        }}
+                        title={doc.name}
+                        titleStyle={{ color: '#000000', fontWeight: '500', fontSize: 13 }}
+                      />
+                    ))}
                 </ScrollView>
               </Menu>
             </View>
@@ -1045,23 +1266,29 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                   anchor={
                     <TouchableOpacity
                       onLayout={onDropdownLayout('branch')}
-                      style={styles.dropdown}
-                      onPress={() => toggleMenu('branch')}
+                      style={[
+                        styles.dropdown,
+                        userData?.role === 'receptionist' && { backgroundColor: '#f1f5f9' }
+                      ]}
+                      onPress={() => {
+                        if (userData?.role === 'receptionist') return;
+                        toggleMenu('branch');
+                      }}
                     >
                       <MapPin size={16} color="#94a3b8" />
                       <Text style={[styles.dropdownText, !patientData.branch && { color: '#94a3b8' }]} numberOfLines={1}>
                         {patientData.branch?.name || 'Select Branch'}
                       </Text>
-                      <ChevronDown size={16} color="#94a3b8" />
+                      {userData?.role !== 'receptionist' && <ChevronDown size={16} color="#94a3b8" />}
                     </TouchableOpacity>
                   }
                 >
                   <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={true}>
                     {patientData.doctor.branches?.map((branchName) => (
-                      <Menu.Item 
-                        key={branchName} 
-                        onPress={() => { setPatientData({ ...patientData, branch: { id: branchName, name: branchName }, timeSlot: null }); toggleMenu('branch'); }} 
-                        title={branchName} 
+                      <Menu.Item
+                        key={branchName}
+                        onPress={() => { setPatientData({ ...patientData, branch: { id: branchName, name: branchName }, timeSlot: null }); toggleMenu('branch'); }}
+                        title={branchName}
                         titleStyle={{ color: '#000000', fontWeight: '500', fontSize: 13 }}
                       />
                     ))}

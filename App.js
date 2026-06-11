@@ -22,8 +22,6 @@ console.warn = (...args) => {
   )) return;
   originalConsoleWarn(...args);
 };
-
-
 // Screens
 import LoginScreen from './src/screens/LoginScreen';
 import Dashboard from './src/screens/Dashboard';
@@ -55,8 +53,10 @@ import PatientRequestForm from './src/screens/reception/PatientRequestForm';
 import RewardPointClaim from './src/screens/reception/RewardPointClaim';
 import MedicineRequestList from './src/screens/reception/MedicineRequestList';
 import MedicineFormEditor from './src/screens/reception/MedicineFormEditor';
+import RevenueDashboard from './src/screens/hr/RevenueDashboard';
 
 const Stack = createNativeStackNavigator();
+
 
 const Navigation = () => {
   const { user, loading } = useAuth();
@@ -98,12 +98,13 @@ const Navigation = () => {
           <Stack.Screen name="RewardPointClaim" component={RewardPointClaim} />
           <Stack.Screen name="MedicineRequestList" component={MedicineRequestList} />
           <Stack.Screen name="MedicineFormEditor" component={MedicineFormEditor} />
+          <Stack.Screen name="RevenueDashboard" component={RevenueDashboard} />
         </>
+
       )}
     </Stack.Navigator>
   );
 };
-
 export default function App() {
   return (
     <SafeAreaProvider>

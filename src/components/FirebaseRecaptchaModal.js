@@ -1,5 +1,6 @@
 import React from 'react';
-import { Modal, StyleSheet, View, TouchableOpacity, Text, SafeAreaView, ActivityIndicator } from 'react-native';
+import { Modal, StyleSheet, View, TouchableOpacity, Text, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 
 const FirebaseRecaptchaModal = ({ visible, onVerify, onCancel, firebaseConfig }) => {

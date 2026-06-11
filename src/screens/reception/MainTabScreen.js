@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
 import { db, auth } from '../../firebase';
 import { addDoc, collection, serverTimestamp, query, where, getDocs, onSnapshot } from 'firebase/firestore';
-import { Home, CalendarPlus, Users, ClipboardList, LogOut, Briefcase, Lock, Package, Pill } from 'lucide-react-native';
+import { Home, CalendarPlus, Users, ClipboardList, LogOut, Briefcase, Lock, Package, Pill, History } from 'lucide-react-native';
 
 // Child Screens
 import Dashboard from '../Dashboard';
@@ -13,6 +13,7 @@ import RegisterPatient from './RegisterPatient';
 import ReceptionPanel from './ReceptionPanel';
 import HRDashboard from '../hr/HRDashboard';
 import PackageMembers from './PackageMembers';
+import DoctorConsultationHistory from './DoctorConsultationHistory';
 
 const COLORS = {
   primary: '#a8ce3a',
@@ -161,6 +162,11 @@ const MainTabScreen = ({ navigation }) => {
             <PackageMembers navigation={navigation} setActiveTab={setActiveTab} />
           </View>
         )}
+        {isDoctor && (
+          <View style={{ flex: 1, display: activeTab === 'DoctorHistory' ? 'flex' : 'none' }}>
+            <DoctorConsultationHistory navigation={navigation} />
+          </View>
+        )}
       </View>
 
       {/* UNIVERSAL STATIONARY BOTTOM NAVIGATION BAR */}
@@ -231,7 +237,7 @@ const MainTabScreen = ({ navigation }) => {
             </TouchableOpacity>
           )}
 
-          {!isHR && !isEmailLogin && (
+          {!isHR && !isEmailLogin && !isDoctor && (
             <TouchableOpacity
               style={styles.navItem}
               activeOpacity={1}
@@ -297,6 +303,13 @@ const MainTabScreen = ({ navigation }) => {
             <TouchableOpacity style={styles.navItem} activeOpacity={1} onPress={handleLogout}>
               <LogOut size={20} color={COLORS.danger} style={{ marginBottom: 4 }} />
               <Text style={[styles.navText, { color: COLORS.danger }]}>Logout</Text>
+            </TouchableOpacity>
+          )}
+
+          {isDoctor && (
+            <TouchableOpacity style={styles.navItem} activeOpacity={1} onPress={() => setActiveTab('DoctorHistory')}>
+              <History size={20} color={activeTab === 'DoctorHistory' ? COLORS.secondary : COLORS.muted} style={{ marginBottom: 4 }} />
+              <Text style={[styles.navText, activeTab === 'DoctorHistory' && { color: COLORS.secondary }]}>History</Text>
             </TouchableOpacity>
           )}
         </Surface>

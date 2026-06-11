@@ -36,6 +36,7 @@ const PatientDetails = ({ route, navigation }) => {
   // Lightbox States
   const [lightboxIndex, setLightboxIndex] = useState(-1);
   const [lightboxImages, setLightboxImages] = useState([]);
+  const [lightboxRotation, setLightboxRotation] = useState(0);
   const SCREEN_W = Dimensions.get('window').width;
 
   const [feeAmount, setFeeAmount] = useState(600);
@@ -48,6 +49,7 @@ const PatientDetails = ({ route, navigation }) => {
   const [followUpInterval, setFollowUpInterval] = useState('No Follow-up');
   const [followUpDate, setFollowUpDate] = useState('');
   const [medicalHistory, setMedicalHistory] = useState([]);
+  const [medicalHistoryText, setMedicalHistoryText] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [diagnosisMode, setDiagnosisMode] = useState('type'); // 'type' or 'draw'
   const [drawingBase64, setDrawingBase64] = useState(null);
@@ -58,7 +60,7 @@ const PatientDetails = ({ route, navigation }) => {
   const [checkingPackage, setCheckingPackage] = useState(false);
   const [packagePaidInput, setPackagePaidInput] = useState('');
   const [packagePaymentMethod, setPackagePaymentMethod] = useState('cash');
-  
+
   // Add package modal states (for doctors)
   const [addPackageModalVisible, setAddPackageModalVisible] = useState(false);
   const [newPkgName, setNewPkgName] = useState('Standard Homeopathy Package');
@@ -83,13 +85,13 @@ const PatientDetails = ({ route, navigation }) => {
     const fetchGlobalAndDoctorSettings = async () => {
       try {
         let activeFee = 600;
-        
+
         // 1. Check if patient has a doctor selected
         const docName = patient?.doctor || '';
         if (docName) {
           const cleanDocName = docName.replace('Dr. ', '').trim();
           const docWithPrefix = docName.startsWith('Dr. ') ? docName : `Dr. ${docName}`;
-          
+
           const q = query(
             collection(db, 'users'),
             where('role', '==', 'doctor'),
@@ -108,14 +110,14 @@ const PatientDetails = ({ route, navigation }) => {
             }
           }
         }
-        
+
         // 2. Fallback to global setting
         const settingsRef = doc(db, 'settings', 'global');
         const settingsSnap = await getDoc(settingsRef);
         if (settingsSnap.exists() && settingsSnap.data().consultationFee) {
           activeFee = Number(settingsSnap.data().consultationFee);
         }
-        
+
         setFeeAmount(activeFee);
         if (!patient?.paymentAmount) {
           setCustomAmount(String(activeFee));
@@ -458,13 +460,13 @@ const PatientDetails = ({ route, navigation }) => {
       if (data) {
         const isBranchMatch = () => {
           if (!userData?.branchId) return true;
-          
+
           const normalizeBranch = (branch) => {
             if (!branch) return '';
             const str = branch.toLowerCase().trim();
             if (str.includes('kphb')) return 'kphb';
-            if (str.includes('chnr') || str.includes('chandanagar') || str.includes('chandnagar')) return 'chnr';
-            if (str.includes('dsnr') || str.includes('dilsukhnagar') || str.includes('dilshuknagar')) return 'dsnr';
+            if (str.includes('chnr') || str.includes('chandanagar') || str.includes('chandnagar')) return 'chandnagar';
+            if (str.includes('dsnr') || str.includes('dilsukhnagar') || str.includes('dilshuknagar')) return 'dilshuknagar';
             if (str.includes('nallagandla')) return 'nallagandla';
             return str.replace(/\s*branch\s*/i, '').trim();
           };
@@ -473,11 +475,11 @@ const PatientDetails = ({ route, navigation }) => {
           const normName = normalizeBranch(data.branchName);
           const normUserId = normalizeBranch(userData.branchId);
           const normUserName = normalizeBranch(userData.branchName);
-          
-          return normVal === normUserId || normVal === normUserName || 
-                 normName === normUserId || normName === normUserName ||
-                 data.branchId === userData.branchId || data.branchId === userData.branchName ||
-                 data.branchName === userData.branchName || data.branchName === userData.branchId;
+
+          return normVal === normUserId || normVal === normUserName ||
+            normName === normUserId || normName === normUserName ||
+            data.branchId === userData.branchId || data.branchId === userData.branchName ||
+            data.branchName === userData.branchName || data.branchName === userData.branchId;
         };
 
         // Branch Isolation verification (For receptionist/staff only; allow doctor to bypass branch restrictions!)
@@ -498,6 +500,7 @@ const PatientDetails = ({ route, navigation }) => {
         if (data.diagnosisNotes) setDiagnosisNotes(data.diagnosisNotes);
         if (data.medicines) setMedicines(data.medicines);
         if (data.followUpInterval) setFollowUpInterval(data.followUpInterval);
+        if (data.medicalHistory) setMedicalHistoryText(data.medicalHistory);
         if (data.followUpDate) setFollowUpDate(data.followUpDate);
         if (data.medicineFeeRequested) setMedicineFeeRequested(String(data.medicineFeeRequested));
         if (data.medicineFeeMethod) setMedicineFeeMethod(data.medicineFeeMethod);
@@ -718,7 +721,7 @@ const PatientDetails = ({ route, navigation }) => {
     try {
       const collectionName = patient?._type === 'online' ? 'appointments' : 'patients';
       const docRef = doc(db, collectionName, patientId);
-      
+
       const updateData = {
         status: newStatus,
         updatedAt: serverTimestamp()
@@ -748,7 +751,7 @@ const PatientDetails = ({ route, navigation }) => {
     try {
       const collectionName = patient?._type === 'online' ? 'appointments' : 'patients';
       const docRef = doc(db, collectionName, patientId);
-      
+
       await updateDoc(docRef, {
         medicineDiscountStatus: 'pending',
         medicineDiscountOriginal: patient.medicineFeeRequested,
@@ -756,7 +759,7 @@ const PatientDetails = ({ route, navigation }) => {
         medicineDiscountNote: medDiscountNote,
         updatedAt: serverTimestamp()
       });
-      
+
       Alert.alert('Success', 'Discount request sent to HR.');
       setShowMedDiscountModal(false);
       fetchPatientDetails();
@@ -789,13 +792,13 @@ const PatientDetails = ({ route, navigation }) => {
       const imageUri = result.assets[0].uri;
       const blob = await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.onload = function() { resolve(xhr.response); };
-        xhr.onerror = function(e) { reject(new TypeError('Network request failed')); };
+        xhr.onload = function () { resolve(xhr.response); };
+        xhr.onerror = function (e) { reject(new TypeError('Network request failed')); };
         xhr.responseType = 'blob';
         xhr.open('GET', imageUri, true);
         xhr.send(null);
       });
-      
+
       const fileRef = ref(storage, `prescriptions/${patientId}_${Date.now()}.jpg`);
       await uploadBytes(fileRef, blob);
       const downloadUrl = await getDownloadURL(fileRef);
@@ -824,26 +827,28 @@ const PatientDetails = ({ route, navigation }) => {
   const removePrescription = async (indexToRemove) => {
     Alert.alert("Remove Photo", "Are you sure you want to remove this prescription photo?", [
       { text: "Cancel", style: "cancel" },
-      { text: "Remove", style: "destructive", onPress: async () => {
-        setUploading(true);
-        try {
-          const currentUrls = patient?.prescriptionUrls || (patient?.prescriptionUrl ? [patient.prescriptionUrl] : []);
-          const newUrls = currentUrls.filter((_, idx) => idx !== indexToRemove);
-          const collectionName = patient?._type === 'online' ? 'appointments' : 'patients';
-          const docRef = doc(db, collectionName, patientId);
-          await updateDoc(docRef, {
-            prescriptionUrls: newUrls,
-            prescriptionUrl: newUrls.length > 0 ? newUrls[0] : null,
-            updatedAt: serverTimestamp()
-          });
-          fetchPatientDetails();
-        } catch (error) {
-          console.error("Error removing photo:", error);
-          Alert.alert("Error", "Failed to remove photo.");
-        } finally {
-          setUploading(false);
+      {
+        text: "Remove", style: "destructive", onPress: async () => {
+          setUploading(true);
+          try {
+            const currentUrls = patient?.prescriptionUrls || (patient?.prescriptionUrl ? [patient.prescriptionUrl] : []);
+            const newUrls = currentUrls.filter((_, idx) => idx !== indexToRemove);
+            const collectionName = patient?._type === 'online' ? 'appointments' : 'patients';
+            const docRef = doc(db, collectionName, patientId);
+            await updateDoc(docRef, {
+              prescriptionUrls: newUrls,
+              prescriptionUrl: newUrls.length > 0 ? newUrls[0] : null,
+              updatedAt: serverTimestamp()
+            });
+            fetchPatientDetails();
+          } catch (error) {
+            console.error("Error removing photo:", error);
+            Alert.alert("Error", "Failed to remove photo.");
+          } finally {
+            setUploading(false);
+          }
         }
-      }}
+      }
     ]);
   };
 
@@ -1076,7 +1081,7 @@ const PatientDetails = ({ route, navigation }) => {
   };
 
   const handleAddMedicineRow = () => {
-    setMedicines([...medicines, { name: '', dosage: '', days: '', price: '' }]);
+    setMedicines([...medicines, { name: '', type: 'Tablet', dosage: '', days: '', price: '' }]);
   };
 
   const handleRemoveMedicineRow = (index) => {
@@ -1107,6 +1112,7 @@ const PatientDetails = ({ route, navigation }) => {
         diagnosisMode,
         diagnosisDrawingUrl: drawingUrl,
         medicines,
+        medicalHistory: medicalHistoryText,
         medicineFeeRequested: parseFloat(medicineFeeRequested) || 0,
         followUpInterval,
         followUpDate,
@@ -1114,7 +1120,7 @@ const PatientDetails = ({ route, navigation }) => {
       };
 
       if (!isDraft) {
-        updateData.status = 'in-consultation'; // Send to Receptionist Active Queue
+        updateData.status = 'completed'; // Send to Receptionist Awaiting Payment Queue
         updateData.doctorStatus = 'prescribed'; // Flag that doctor has finished their part
       }
 
@@ -1280,14 +1286,14 @@ const PatientDetails = ({ route, navigation }) => {
                 <Package size={18} color={COLORS.success} style={{ marginRight: 8 }} />
                 <Text style={[styles.sectionTitle, { color: COLORS.success }]}>Active Package Member</Text>
               </View>
-              <Chip 
+              <Chip
                 style={{ backgroundColor: isPackageActive(packageMembership.startDate, packageMembership.endDate) ? COLORS.success + '15' : COLORS.danger + '15', height: 22 }}
                 textStyle={{ color: isPackageActive(packageMembership.startDate, packageMembership.endDate) ? COLORS.success : COLORS.danger, fontSize: 9, fontWeight: '800' }}
               >
                 {isPackageActive(packageMembership.startDate, packageMembership.endDate) ? 'VERIFIED ACTIVE' : 'EXPIRED'}
               </Chip>
             </View>
-            
+
             <View style={{ gap: 4, marginBottom: 12 }}>
               <Text style={{ fontSize: 13, color: COLORS.text, fontWeight: '700' }}>
                 Package: {packageMembership.packageName}
@@ -1313,8 +1319,8 @@ const PatientDetails = ({ route, navigation }) => {
             </View>
 
             {userData?.role === 'doctor' && (
-              <Button 
-                mode="outlined" 
+              <Button
+                mode="outlined"
                 textColor={COLORS.secondary}
                 style={{ borderColor: COLORS.secondary }}
                 onPress={handleDoctorEditPackage}
@@ -1335,7 +1341,7 @@ const PatientDetails = ({ route, navigation }) => {
                     value={packagePaidInput}
                     onChangeText={setPackagePaidInput}
                   />
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     style={{ backgroundColor: COLORS.success, paddingHorizontal: 12, borderRadius: 8, height: 40, justifyContent: 'center' }}
                     onPress={handleCollectPackagePayment}
                   >
@@ -1366,8 +1372,8 @@ const PatientDetails = ({ route, navigation }) => {
                   <Package size={18} color={COLORS.muted} style={{ marginRight: 8 }} />
                   <Text style={styles.sectionTitle}>Medical Package</Text>
                 </View>
-                <Button 
-                  mode="contained" 
+                <Button
+                  mode="contained"
                   buttonColor={COLORS.secondary}
                   textColor="white"
                   onPress={() => {
@@ -1396,6 +1402,20 @@ const PatientDetails = ({ route, navigation }) => {
               <Clipboard size={18} color={COLORS.secondary} style={{ marginRight: 8 }} />
               <Text style={styles.sectionTitle}>Digital Prescription</Text>
             </View>
+
+            {/* Medical History */}
+            <Text style={styles.fieldLabel}>Medical History & Vitals</Text>
+            <TextInput
+              mode="outlined"
+              multiline
+              numberOfLines={3}
+              placeholder="Enter past medical history, BP, Weight, Allergies..."
+              value={medicalHistoryText}
+              onChangeText={setMedicalHistoryText}
+              style={[styles.textArea, { marginBottom: 16 }]}
+              activeOutlineColor={COLORS.secondary}
+            />
+
             {/* Diagnosis Notes */}
             <Text style={styles.fieldLabel}>Diagnosis Notes</Text>
 
@@ -1448,65 +1468,25 @@ const PatientDetails = ({ route, navigation }) => {
               <Text style={styles.fieldLabel}>Medicines</Text>
               <TouchableOpacity onPress={handleAddMedicineRow} style={styles.addRowBtn}>
                 <Plus size={16} color="white" style={{ marginRight: 4 }} />
-                <Text style={styles.addRowBtnText}>Add Row</Text>
+                <Text style={styles.addRowBtnText}>Add Medicine</Text>
               </TouchableOpacity>
             </View>
 
-            {/* Medicines Header */}
-            {medicines.length > 0 && (
-              <View style={styles.medHeaderRow}>
-                <Text style={[styles.medHeaderCell, { flex: 2 }]}>Medicine Name</Text>
-                <Text style={[styles.medHeaderCell, { flex: 1.2 }]}>Dosage</Text>
-                <Text style={[styles.medHeaderCell, { flex: 1 }]}>Days</Text>
-                <Text style={[styles.medHeaderCell, { flex: 1 }]}>Price</Text>
-                <View style={{ width: 30 }} />
-              </View>
-            )}
-
             {/* Medicines Input Rows */}
             {medicines.map((med, index) => (
-              <View key={index} style={styles.medInputRow}>
-                <TextInput
-                  mode="outlined"
-                  dense
-                  placeholder="Name..."
-                  value={med.name}
-                  onChangeText={(val) => handleMedicineChange(index, 'name', val)}
-                  style={[styles.medInputCell, { flex: 2 }]}
-                  activeOutlineColor={COLORS.secondary}
-                />
-                <TextInput
-                  mode="outlined"
-                  dense
-                  placeholder="e.g. 1-0-1"
-                  value={med.dosage}
-                  onChangeText={(val) => handleMedicineChange(index, 'dosage', val)}
-                  style={[styles.medInputCell, { flex: 1.2 }]}
-                  activeOutlineColor={COLORS.secondary}
-                />
-                <TextInput
-                  mode="outlined"
-                  dense
-                  placeholder="Days"
-                  keyboardType="numeric"
-                  value={med.days}
-                  onChangeText={(val) => handleMedicineChange(index, 'days', val)}
-                  style={[styles.medInputCell, { flex: 1 }]}
-                  activeOutlineColor={COLORS.secondary}
-                />
-                <TextInput
-                  mode="outlined"
-                  dense
-                  placeholder="₹"
-                  keyboardType="numeric"
-                  value={med.price}
-                  onChangeText={(val) => handleMedicineChange(index, 'price', val)}
-                  style={[styles.medInputCell, { flex: 1 }]}
-                  activeOutlineColor={COLORS.secondary}
-                />
-                <TouchableOpacity onPress={() => handleRemoveMedicineRow(index)} style={styles.deleteRowBtn}>
-                  <Trash2 size={16} color={COLORS.danger} />
-                </TouchableOpacity>
+              <View key={index} style={{ backgroundColor: '#f8fafc', padding: 12, borderRadius: 8, marginBottom: 8, borderWidth: 1, borderColor: COLORS.border }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <TextInput mode="outlined" dense placeholder="Medicine Name" value={med.name} onChangeText={(val) => handleMedicineChange(index, 'name', val)} style={{ flex: 1, marginRight: 8, backgroundColor: 'white' }} activeOutlineColor={COLORS.secondary} />
+                  <TouchableOpacity onPress={() => handleRemoveMedicineRow(index)} style={{ justifyContent: 'center', padding: 8 }}>
+                    <Trash2 size={18} color={COLORS.danger} />
+                  </TouchableOpacity>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TextInput mode="outlined" dense placeholder="Type (Drops...)" value={med.type} onChangeText={(val) => handleMedicineChange(index, 'type', val)} style={{ flex: 1, backgroundColor: 'white' }} activeOutlineColor={COLORS.secondary} />
+                  <TextInput mode="outlined" dense placeholder="Timing (1-0-1)" value={med.dosage} onChangeText={(val) => handleMedicineChange(index, 'dosage', val)} style={{ flex: 1, backgroundColor: 'white' }} activeOutlineColor={COLORS.secondary} />
+                  <TextInput mode="outlined" dense placeholder="Days" keyboardType="numeric" value={med.days} onChangeText={(val) => handleMedicineChange(index, 'days', val)} style={{ flex: 0.6, backgroundColor: 'white' }} activeOutlineColor={COLORS.secondary} />
+                  <TextInput mode="outlined" dense placeholder="Price" keyboardType="numeric" value={med.price} onChangeText={(val) => handleMedicineChange(index, 'price', val)} style={{ flex: 0.8, backgroundColor: 'white' }} activeOutlineColor={COLORS.secondary} />
+                </View>
               </View>
             ))}
 
@@ -1517,7 +1497,7 @@ const PatientDetails = ({ route, navigation }) => {
                 <Button mode="text" textColor={COLORS.secondary} onPress={uploadPrescription} icon="plus">Add Photo</Button>
               )}
             </View>
-            
+
             {(() => {
               const prescUrls = patient?.prescriptionUrls || (patient?.prescriptionUrl ? [patient.prescriptionUrl] : []);
               if (prescUrls.length > 0) {
@@ -1534,7 +1514,7 @@ const PatientDetails = ({ route, navigation }) => {
                         >
                           <Image source={{ uri: url }} style={{ width: 200, height: 200, borderRadius: 12, resizeMode: 'cover' }} />
                         </TouchableOpacity>
-                        <TouchableOpacity 
+                        <TouchableOpacity
                           style={{ position: 'absolute', top: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 20, padding: 4 }}
                           onPress={() => removePrescription(index)}
                         >
@@ -1653,13 +1633,12 @@ const PatientDetails = ({ route, navigation }) => {
         )}
 
         {/* Doctor's Prescription & Notes - Visible to receptionists only */}
-        {userData?.role !== 'doctor' && (patient?.diagnosisNotes || patient?.diagnosisDrawingUrl || (patient?.medicines && patient?.medicines.length > 0)) && (
+        {userData?.role !== 'doctor' && (
           <Surface style={styles.clinicalCard}>
             <View style={styles.sectionHeader}>
               <Clipboard size={18} color={COLORS.secondary} style={{ marginRight: 8 }} />
               <Text style={styles.sectionTitle}>Doctor's Prescription & Notes</Text>
             </View>
-
             {patient?.diagnosisNotes ? (
               <View style={{ marginBottom: 16 }}>
                 <Text style={[styles.fieldLabel, { color: COLORS.secondary }]}>Diagnosis Notes</Text>
@@ -1672,17 +1651,17 @@ const PatientDetails = ({ route, navigation }) => {
             {patient?.diagnosisDrawingUrl ? (
               <View style={{ marginBottom: 16 }}>
                 <Text style={[styles.fieldLabel, { color: COLORS.secondary, marginBottom: 8 }]}>Draw Notes (Canvas)</Text>
-                <Image 
-                  source={{ uri: patient.diagnosisDrawingUrl }} 
-                  style={{ 
-                    width: '100%', 
-                    height: 220, 
-                    borderRadius: 12, 
-                    resizeMode: 'contain', 
-                    backgroundColor: '#ffffff', 
-                    borderWidth: 1, 
-                    borderColor: COLORS.border 
-                  }} 
+                <Image
+                  source={{ uri: patient.diagnosisDrawingUrl }}
+                  style={{
+                    width: '100%',
+                    height: 220,
+                    borderRadius: 12,
+                    resizeMode: 'contain',
+                    backgroundColor: '#ffffff',
+                    borderWidth: 1,
+                    borderColor: COLORS.border
+                  }}
                 />
               </View>
             ) : null}
@@ -1692,15 +1671,18 @@ const PatientDetails = ({ route, navigation }) => {
                 <Text style={[styles.fieldLabel, { color: COLORS.secondary, marginBottom: 8 }]}>Prescribed Medicines</Text>
                 <View style={{ backgroundColor: '#f8fafc', borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, padding: 12 }}>
                   <View style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: COLORS.border, paddingBottom: 6, marginBottom: 6 }}>
-                    <Text style={{ flex: 2, fontSize: 11, fontWeight: '700', color: COLORS.muted }}>Name</Text>
-                    <Text style={{ flex: 1.2, fontSize: 11, fontWeight: '700', color: COLORS.muted }}>Dosage</Text>
+                    <Text style={{ flex: 2, fontSize: 11, fontWeight: '700', color: COLORS.muted }}>Name & Type</Text>
+                    <Text style={{ flex: 1.2, fontSize: 11, fontWeight: '700', color: COLORS.muted }}>Timing</Text>
                     <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: COLORS.muted }}>Days</Text>
                     <Text style={{ flex: 1, fontSize: 11, fontWeight: '700', color: COLORS.muted, textAlign: 'right' }}>Price</Text>
                   </View>
                   {patient.medicines.map((med, index) => (
                     <View key={index} style={{ flexDirection: 'row', paddingVertical: 4, alignItems: 'center' }}>
-                      <Text style={{ flex: 2, fontSize: 12, color: COLORS.text, fontWeight: '600' }}>{med.name || 'N/A'}</Text>
-                      <Text style={{ flex: 1.2, fontSize: 12, color: COLORS.text }}>{med.dosage || 'N/A'}</Text>
+                      <View style={{ flex: 2 }}>
+                        <Text style={{ fontSize: 12, color: COLORS.text, fontWeight: '600' }}>{med.name || 'N/A'}</Text>
+                        <Text style={{ fontSize: 10, color: COLORS.secondary }}>{med.type || 'N/A'}</Text>
+                      </View>
+                      <Text style={{ flex: 1.2, fontSize: 12, color: COLORS.text }}>{med.dosage || med.timing || 'N/A'}</Text>
                       <Text style={{ flex: 1, fontSize: 12, color: COLORS.text }}>{med.days || '0'} days</Text>
                       <Text style={{ flex: 1, fontSize: 12, color: COLORS.text, fontWeight: '700', textAlign: 'right' }}>₹{med.price || '0'}</Text>
                     </View>
@@ -1708,6 +1690,12 @@ const PatientDetails = ({ route, navigation }) => {
                 </View>
               </View>
             ) : null}
+
+            {!(patient?.diagnosisNotes || patient?.diagnosisDrawingUrl || (patient?.medicines && patient?.medicines.length > 0)) && (
+              <Text style={{ fontSize: 12, color: COLORS.muted, fontStyle: 'italic', textAlign: 'center', marginVertical: 12 }}>
+                The doctor has not provided any digital notes or medicines for this consultation yet.
+              </Text>
+            )}
           </Surface>
         )}
 
@@ -1739,7 +1727,7 @@ const PatientDetails = ({ route, navigation }) => {
                           >
                             <Image source={{ uri: url }} style={{ width: 250, height: 250, borderRadius: 12, resizeMode: 'cover' }} />
                           </TouchableOpacity>
-                          <TouchableOpacity 
+                          <TouchableOpacity
                             style={{ position: 'absolute', top: 8, right: 8, backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 20, padding: 4 }}
                             onPress={() => removePrescription(index)}
                           >
@@ -1848,7 +1836,7 @@ const PatientDetails = ({ route, navigation }) => {
             </View>
 
             {patient?.medicineFeeStatus !== 'paid' && patient?.medicineDiscountStatus !== 'pending' && (
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={{ alignSelf: 'flex-end', marginTop: 6 }}
                 onPress={() => {
                   setMedDiscountReqAmount('');
@@ -2004,8 +1992,8 @@ const PatientDetails = ({ route, navigation }) => {
 
                     <View style={styles.exactSplitTotalRow}>
                       <Text style={styles.exactSplitTotalLabel}>Total</Text>
-                      <Text style={[styles.exactSplitTotalValue, { color: (parseFloat(splitAmount1||0) + parseFloat(splitAmount2||0)) === parseFloat(patient?.medicineFeeRequested) ? '#16a34a' : '#ef4444' }]}>
-                        ₹{parseFloat(splitAmount1||0) + parseFloat(splitAmount2||0)} / ₹{patient?.medicineFeeRequested}
+                      <Text style={[styles.exactSplitTotalValue, { color: (parseFloat(splitAmount1 || 0) + parseFloat(splitAmount2 || 0)) === parseFloat(patient?.medicineFeeRequested) ? '#16a34a' : '#ef4444' }]}>
+                        ₹{parseFloat(splitAmount1 || 0) + parseFloat(splitAmount2 || 0)} / ₹{patient?.medicineFeeRequested}
                       </Text>
                     </View>
                   </View>
@@ -2061,6 +2049,26 @@ const PatientDetails = ({ route, navigation }) => {
                     {visit.diagnosisNotes}
                   </Text>
                 ) : null}
+
+                {visit.prescriptionUrls && visit.prescriptionUrls.length > 0 ? (
+                  <View style={{ marginVertical: 8 }}>
+                    <Text style={{ fontWeight: '700', fontSize: 12, color: COLORS.text, marginBottom: 6 }}>Uploaded Prescriptions:</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexDirection: 'row' }}>
+                      {visit.prescriptionUrls.map((url, i) => (
+                        <TouchableOpacity key={i} onPress={() => { setLightboxImages(visit.prescriptionUrls); setLightboxIndex(i); }}>
+                          <Image source={{ uri: url }} style={{ width: 120, height: 160, borderRadius: 8, marginRight: 8, resizeMode: 'cover', borderWidth: 1, borderColor: COLORS.border }} />
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </View>
+                ) : visit.prescriptionUrl ? (
+                  <View style={{ marginVertical: 8 }}>
+                    <Text style={{ fontWeight: '700', fontSize: 12, color: COLORS.text, marginBottom: 6 }}>Uploaded Prescription:</Text>
+                    <TouchableOpacity onPress={() => { setLightboxImages([visit.prescriptionUrl]); setLightboxIndex(0); }}>
+                      <Image source={{ uri: visit.prescriptionUrl }} style={{ width: 120, height: 160, borderRadius: 8, resizeMode: 'cover', borderWidth: 1, borderColor: COLORS.border }} />
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
                 {visit.medicines && visit.medicines.length > 0 ? (
                   <View style={styles.historyMedList}>
                     <Text style={styles.historyMedTitle}>Medicines Prescribed:</Text>
@@ -2078,14 +2086,14 @@ const PatientDetails = ({ route, navigation }) => {
         </Surface>
 
         {/* Receptionist Final Checkout Button */}
-        {userData?.role !== 'doctor' && patient?.status !== 'completed' && (
+        {userData?.role !== 'doctor' && patient?.status !== 'done' && (
           <View style={{ marginTop: 24, paddingHorizontal: 16 }}>
             <Button
               mode="contained"
               buttonColor={COLORS.success}
               textColor="white"
               icon="check-all"
-              onPress={() => updateStatus('completed')}
+              onPress={() => updateStatus('done')}
               style={{ paddingVertical: 8, borderRadius: 12 }}
               labelStyle={{ fontSize: 16, fontWeight: 'bold' }}
             >
@@ -2142,9 +2150,9 @@ const PatientDetails = ({ route, navigation }) => {
               style={{ marginBottom: 16, backgroundColor: '#fff' }}
               activeOutlineColor={COLORS.secondary}
             />
-            <Button 
-              mode="contained" 
-              buttonColor={COLORS.secondary} 
+            <Button
+              mode="contained"
+              buttonColor={COLORS.secondary}
               onPress={handleRequestMedicineDiscount}
               disabled={loading}
               loading={loading}
@@ -2154,7 +2162,7 @@ const PatientDetails = ({ route, navigation }) => {
             </Button>
           </Dialog.Content>
         </Dialog>
-        
+
         {/* Doctor Add Package Modal */}
         <Modal visible={addPackageModalVisible} animationType="slide" transparent={true}>
           <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' }}>
@@ -2249,86 +2257,104 @@ const PatientDetails = ({ route, navigation }) => {
             </View>
           </View>
         </Modal>
-      {/* Lightbox Modal */}
-      {lightboxIndex >= 0 && lightboxImages.length > 0 && (
-        <Modal
-          visible={lightboxIndex >= 0}
-          transparent={true}
-          animationType="fade"
-          onRequestClose={() => setLightboxIndex(-1)}
-        >
-          <View style={{
-            flex: 1,
-            backgroundColor: 'rgba(15, 23, 42, 0.95)',
-            justifyContent: 'center',
-            alignItems: 'center'
-          }}>
-            {/* Top Close Button and Page Counter */}
+        {/* Lightbox Modal */}
+        {lightboxIndex >= 0 && lightboxImages.length > 0 && (
+          <Modal
+            visible={lightboxIndex >= 0}
+            transparent={true}
+            animationType="fade"
+            onRequestClose={() => { setLightboxIndex(-1); setLightboxRotation(0); }}
+          >
             <View style={{
-              position: 'absolute',
-              top: 40,
-              left: 20,
-              right: 20,
-              flexDirection: 'row',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              zIndex: 10
+              flex: 1,
+              backgroundColor: 'rgba(15, 23, 42, 0.95)',
+              justifyContent: 'center',
+              alignItems: 'center'
             }}>
-              <Text style={{
-                color: '#fff',
-                fontSize: 14,
-                fontWeight: 'bold',
-                backgroundColor: 'rgba(0,0,0,0.5)',
-                paddingHorizontal: 12,
-                paddingVertical: 6,
-                borderRadius: 15
+              {/* Top Close Button and Page Counter */}
+              <View style={{
+                position: 'absolute',
+                top: 40,
+                left: 20,
+                right: 20,
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                zIndex: 10
               }}>
-                {lightboxIndex + 1} of {lightboxImages.length}
-              </Text>
-              <TouchableOpacity
-                onPress={() => setLightboxIndex(-1)}
-                style={{
-                  backgroundColor: 'rgba(255,255,255,0.2)',
-                  borderRadius: 20,
-                  width: 36,
-                  height: 36,
-                  justifyContent: 'center',
-                  alignItems: 'center'
-                }}
-              >
-                <X size={20} color="white" />
-              </TouchableOpacity>
-            </View>
-
-            {/* Swipable Image ScrollView */}
-            <ScrollView
-              horizontal
-              pagingEnabled
-              showsHorizontalScrollIndicator={false}
-              contentOffset={{ x: lightboxIndex * SCREEN_W, y: 0 }}
-              onMomentumScrollEnd={(e) => {
-                const newIdx = Math.round(e.nativeEvent.contentOffset.x / SCREEN_W);
-                setLightboxIndex(newIdx);
-              }}
-              style={{ width: SCREEN_W, height: '100%' }}
-              contentContainerStyle={{ alignItems: 'center' }}
-            >
-              {lightboxImages.map((url, index) => (
-                <View key={index} style={{ width: SCREEN_W, height: '100%', justifyContent: 'center', alignItems: 'center' }}>
-                  <Image
-                    source={{ uri: url }}
+                <Text style={{
+                  color: '#fff',
+                  fontSize: 14,
+                  fontWeight: 'bold',
+                  backgroundColor: 'rgba(0,0,0,0.5)',
+                  paddingHorizontal: 12,
+                  paddingVertical: 6,
+                  borderRadius: 15
+                }}>
+                  {lightboxIndex + 1} of {lightboxImages.length}
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <TouchableOpacity
+                    onPress={() => setLightboxRotation(prev => prev + 90)}
                     style={{
-                      width: SCREEN_W - 20,
-                      height: '80%',
-                      resizeMode: 'contain'
+                      backgroundColor: 'rgba(255,255,255,0.2)',
+                      borderRadius: 20,
+                      width: 36,
+                      height: 36,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      marginRight: 12
                     }}
-                  />
+                  >
+                    <Text style={{ color: 'white', fontSize: 18, fontWeight: 'bold' }}>⟳</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => { setLightboxIndex(-1); setLightboxRotation(0); }}
+                    style={{
+                      backgroundColor: 'rgba(255,255,255,0.2)',
+                      borderRadius: 20,
+                      width: 36,
+                      height: 36,
+                      justifyContent: 'center',
+                      alignItems: 'center'
+                    }}
+                  >
+                    <X size={20} color="white" />
+                  </TouchableOpacity>
                 </View>
-              ))}
-            </ScrollView>
-          </View>
-        </Modal>
-      )}
+              </View>
+
+              {/* Swipable Image ScrollView */}
+              <ScrollView
+                horizontal
+                pagingEnabled
+                showsHorizontalScrollIndicator={false}
+                contentOffset={{ x: lightboxIndex * SCREEN_W, y: 0 }}
+                onMomentumScrollEnd={(e) => {
+                  const newIdx = Math.round(e.nativeEvent.contentOffset.x / SCREEN_W);
+                  setLightboxIndex(newIdx);
+                  setLightboxRotation(0);
+                }}
+                style={{ width: SCREEN_W, height: '100%' }}
+                contentContainerStyle={{ alignItems: 'center' }}
+              >
+                {lightboxImages.map((url, index) => (
+                  <View key={index} style={{ width: SCREEN_W, height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                    <Image
+                      source={{ uri: url }}
+                      style={{
+                        width: SCREEN_W - 20,
+                        height: '80%',
+                        resizeMode: 'contain',
+                        transform: [{ rotate: `${lightboxRotation}deg` }]
+                      }}
+                    />
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          </Modal>
+        )}
       </Portal>
     </SafeAreaView>
   );

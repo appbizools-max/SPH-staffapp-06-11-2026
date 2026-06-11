@@ -6,6 +6,13 @@ import { useAuth } from '../context/AuthContext';
 import { db } from '../firebase';
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { ChevronRight, CalendarClock, Phone, MessageCircle, User } from 'lucide-react-native';
+import Svg, { Path } from 'react-native-svg';
+
+const WhatsAppIcon = ({ size = 16, color = '#25d366' }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
+    <Path d="M12.031 2C6.49 2 2 6.49 2 12.03c0 1.768.46 3.491 1.335 5.015L2 22l5.13-1.348a9.98 9.98 0 0 0 4.901 1.28c5.54 0 10.03-4.49 10.03-10.03C22.062 6.49 17.571 2 12.031 2zm6.182 14.18c-.272.766-1.356 1.394-1.922 1.49-.49.082-.99.04-2.884-.716-2.42-.968-3.958-3.414-4.08-3.576-.118-.162-.962-1.282-.962-2.444 0-1.162.612-1.73.83-1.964.218-.236.478-.294.636-.294.158 0 .316.002.454.008.146.006.342-.056.536.41.2.48.682 1.662.742 1.782.06.12.1.258.02.418-.08.16-.178.272-.294.408-.118.136-.248.304-.354.408-.12.118-.244.246-.104.484.14.238.622 1.026 1.334 1.66.92.818 1.694 1.07 1.932 1.19.238.12.378.102.518-.058.14-.16.6-1.012.76-1.356.16-.344.318-.288.536-.208.218.08 1.382.652 1.62.77.238.118.396.176.456.276.06.1.06.58-.212 1.346z" />
+  </Svg>
+);
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 const COLORS = {
@@ -97,8 +104,8 @@ const FollowUps = ({ navigation }) => {
               if (!branch) return '';
               const str = branch.toLowerCase().trim();
               if (str.includes('kphb')) return 'kphb';
-              if (str.includes('chnr') || str.includes('chandanagar') || str.includes('chandnagar')) return 'chnr';
-              if (str.includes('dsnr') || str.includes('dilsukhnagar') || str.includes('dilshuknagar')) return 'dsnr';
+              if (str.includes('chnr') || str.includes('chandanagar') || str.includes('chandnagar')) return 'chandnagar';
+              if (str.includes('dsnr') || str.includes('dilsukhnagar') || str.includes('dilshuknagar')) return 'dilshuknagar';
               if (str.includes('nallagandla')) return 'nallagandla';
               return str.replace(/\s*branch\s*/i, '').trim();
             };
@@ -420,7 +427,7 @@ const FollowUps = ({ navigation }) => {
                     onPress={() => handleWhatsApp(patient.phone)}
                     style={[styles.actionButton, styles.whatsappButton]}
                   >
-                    <MessageCircle size={14} color="#3b82f6" />
+                    <WhatsAppIcon size={14} color="#25d366" />
                     <Text style={[styles.actionButtonText, styles.whatsappButtonText]}>WhatsApp</Text>
                   </TouchableOpacity>
                 </View>
@@ -467,8 +474,8 @@ const styles = StyleSheet.create({
   actionButtons: { flexDirection: 'row', gap: 8, marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
   actionButton: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#ecfdf5', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, flex: 1, justifyContent: 'center' },
   actionButtonText: { fontSize: 12, color: '#10b981', fontWeight: '700', marginLeft: 4 },
-  whatsappButton: { backgroundColor: '#eff6ff' },
-  whatsappButtonText: { color: '#3b82f6' },
+  whatsappButton: { backgroundColor: '#ecfdf5' },
+  whatsappButtonText: { color: '#25d366' },
   emptyCard: { padding: 32, borderRadius: 16, backgroundColor: COLORS.white, elevation: 2, alignItems: 'center', justifyContent: 'center' },
   emptyText: { fontSize: 14, color: COLORS.muted, fontWeight: '600', marginTop: 12 },
   filterChipsContainer: { paddingRight: 16, gap: 8, paddingVertical: 4 },

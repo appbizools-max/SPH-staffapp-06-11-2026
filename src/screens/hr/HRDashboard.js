@@ -151,7 +151,9 @@ const HRDashboard = ({ navigation, setActiveTab }) => {
     { label: 'Videos', icon: Video, color: COLORS.secondary, bg: '#eff6ff', screen: 'ManageVideos' },
     { label: 'Targets', icon: Target, color: '#f97316', bg: '#fff7ed', screen: 'TargetManagement' },
     { label: 'Appointments', icon: Users, color: '#0ea5e9', bg: '#f0f9ff', screen: 'ReceptionPanel' },
+    { label: 'Revenue', icon: BarChart3, color: COLORS.purple, bg: '#faf5ff', screen: 'RevenueDashboard' },
   ];
+
 
   return (
     <SafeAreaView style={st.container} edges={['top']}>
