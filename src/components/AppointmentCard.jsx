@@ -41,7 +41,7 @@ const getStatusStyle = (status) => {
   }
 };
 
-const AppointmentCard = ({ appointment, queueNumber, onRefresh, onReschedule, onMoveQueue, onWhatsApp }) => {
+const AppointmentCard = ({ appointment, queueNumber, onRefresh, onReschedule, onMoveQueue, onWhatsApp, isCompletedTab = false }) => {
   const statusInfo = getStatusStyle(appointment.status);
 
   const initials = appointment.fullName
@@ -110,17 +110,17 @@ const AppointmentCard = ({ appointment, queueNumber, onRefresh, onReschedule, on
     : 'General Doctor';
 
   return (
-    <Surface style={styles.card}>
+    <Surface style={[styles.card, isCompletedTab && { padding: 12, borderRadius: 12, marginBottom: 8 }]}>
       {/* Card Header */}
       <View style={styles.cardHeader}>
         <Avatar.Text
-          size={44}
+          size={isCompletedTab ? 36 : 44}
           label={initials}
           style={{ backgroundColor: '#eff6ff' }}
-          labelStyle={{ color: '#1e40af', fontWeight: '800', fontSize: 13 }}
+          labelStyle={{ color: '#1e40af', fontWeight: '800', fontSize: isCompletedTab ? 11 : 13 }}
         />
 
-        <View style={{ flex: 1, marginLeft: 12 }}>
+        <View style={{ flex: 1, marginLeft: isCompletedTab ? 10 : 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
             {queueNumber ? (
               <View style={{
@@ -142,17 +142,17 @@ const AppointmentCard = ({ appointment, queueNumber, onRefresh, onReschedule, on
                 <Text style={{ color: '#ef4444', fontSize: 10, fontWeight: '800' }}>Q?</Text>
               </View>
             ) : null}
-            <Text style={styles.patientName}>{appointment.fullName}</Text>
-            {/* ONLINE badge */}
+            <Text style={[styles.patientName, isCompletedTab && { fontSize: 13 }]}>{appointment.fullName}</Text>
+            {/* ONLINE/APP badge */}
             <View style={styles.onlineBadge}>
-              <Text style={styles.onlineBadgeText}>ONLINE</Text>
+              <Text style={styles.onlineBadgeText}>APP</Text>
             </View>
           </View>
 
           <View style={styles.infoRow}>
-            <Phone size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
-            <Text style={styles.patientInfoText}>{appointment.phone || 'N/A'}</Text>
-            {appointment.email ? (
+            <Phone size={10} color={COLORS.muted} style={{ marginRight: 4 }} />
+            <Text style={[styles.patientInfoText, isCompletedTab && { fontSize: 10 }]}>{appointment.phone || 'N/A'}</Text>
+            {appointment.email && !isCompletedTab ? (
               <>
                 <Text style={styles.patientInfoDot}> • </Text>
                 <Text style={styles.patientInfoText} numberOfLines={1}>{appointment.email}</Text>
@@ -161,54 +161,79 @@ const AppointmentCard = ({ appointment, queueNumber, onRefresh, onReschedule, on
           </View>
         </View>
 
-        {/* Status badge (top right) */}
-        <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg, borderColor: statusInfo.border }]}>
-          <Text style={[styles.statusBadgeText, { color: statusInfo.text }]}>{statusInfo.label}</Text>
-        </View>
+        {/* Status and Action Buttons (top right) */}
+        {isCompletedTab ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <TouchableOpacity
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                backgroundColor: '#ecfdf5',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderWidth: 1,
+                borderColor: '#a7f3d0'
+              }}
+              onPress={handleWhatsApp}
+            >
+              <WhatsAppIcon size={16} color="#10b981" />
+            </TouchableOpacity>
+
+            <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg, borderColor: statusInfo.border, paddingHorizontal: 8, paddingVertical: 2 }]}>
+              <Text style={[styles.statusBadgeText, { color: statusInfo.text, fontSize: 9 }]}>{statusInfo.label}</Text>
+            </View>
+          </View>
+        ) : (
+          <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg, borderColor: statusInfo.border }]}>
+            <Text style={[styles.statusBadgeText, { color: statusInfo.text }]}>{statusInfo.label}</Text>
+          </View>
+        )}
       </View>
 
       {/* Meta chips row */}
-      <View style={styles.metaChipRow}>
-        <View style={styles.tagChipStyle}>
-          <Calendar size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+      <View style={[styles.metaChipRow, isCompletedTab && { marginTop: 8, gap: 4 }]}>
+        <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+          <Calendar size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
           <Text style={styles.tagChipText} numberOfLines={1}>{displayDate}</Text>
         </View>
         {appointment.appointmentTime && appointment.appointmentTime !== 'N/A' && (
-          <View style={styles.tagChipStyle}>
+          <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
             <Text style={[styles.tagChipText, { color: COLORS.secondary }]}>
               🕐 {appointment.appointmentTime}
             </Text>
           </View>
         )}
-        <View style={styles.tagChipStyle}>
-          <MapPin size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+        <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+          <MapPin size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
           <Text style={styles.tagChipText} numberOfLines={1}>{displayBranch}</Text>
         </View>
-        <View style={styles.tagChipStyle}>
-          <UserCheck size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+        <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+          <UserCheck size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
           <Text style={styles.tagChipText} numberOfLines={1}>{displayDoctor}</Text>
         </View>
       </View>
 
       {/* Action Buttons Row */}
-      <View style={styles.cardActionRow}>
-        {/* WhatsApp icon button */}
-        <TouchableOpacity
-          style={styles.iconCircleGreen}
-          onPress={handleWhatsApp}
-        >
-          <WhatsAppIcon size={17} color="#25d366" />
-        </TouchableOpacity>
-
-        {/* Reschedule icon button - only for active */}
-        {isActive && (
+      {!isCompletedTab && (
+        <View style={styles.cardActionRow}>
+          {/* WhatsApp icon button */}
           <TouchableOpacity
-            style={styles.iconCircleBlue}
-            onPress={handleReschedule}
+            style={styles.iconCircleGreen}
+            onPress={handleWhatsApp}
           >
-            <CalendarClock size={17} color="#258ec8" />
+            <WhatsAppIcon size={17} color="#25d366" />
           </TouchableOpacity>
-        )}
+
+          {/* Reschedule icon button - only for active */}
+          {isActive && (
+            <TouchableOpacity
+              style={styles.iconCircleBlue}
+              onPress={handleReschedule}
+            >
+              <CalendarClock size={17} color="#258ec8" />
+            </TouchableOpacity>
+          )}
 
         {/* Queue Controls */}
         {isActive && (
@@ -228,6 +253,7 @@ const AppointmentCard = ({ appointment, queueNumber, onRefresh, onReschedule, on
           </View>
         )}
       </View>
+      )}
     </Surface>
   );
 };
@@ -271,15 +297,15 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
   },
   onlineBadge: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#bfdbfe',
+    backgroundColor: '#f5f3ff',
+    borderColor: '#ddd6fe',
     borderWidth: 1,
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
   },
   onlineBadgeText: {
-    color: '#1e40af',
+    color: '#7c3aed',
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.5,

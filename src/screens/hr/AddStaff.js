@@ -183,7 +183,11 @@ const AddStaff = ({ navigation }) => {
       navigation.goBack();
     } catch (error) {
       console.error('Error adding staff:', error);
-      Alert.alert('Error', 'Failed to add staff member: ' + (error.message || error));
+      if (error.code === 'auth/email-already-in-use') {
+        Alert.alert('Error', 'Failed to add staff: This email address is already in use by another user account. Please use a different email address.');
+      } else {
+        Alert.alert('Error', 'Failed to add staff member: ' + (error.message || error));
+      }
     } finally {
       setLoading(false);
     }
@@ -364,10 +368,11 @@ const AddStaff = ({ navigation }) => {
           mode="time"
           is24Hour={false}
           display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, selectedTime) => {
+          onValueChange={(event, selectedTime) => {
             setShowLoginPicker(false);
             if (selectedTime) setLoginTime(selectedTime);
           }}
+          onDismiss={() => setShowLoginPicker(false)}
         />
       )}
 
@@ -378,10 +383,11 @@ const AddStaff = ({ navigation }) => {
           mode="time"
           is24Hour={false}
           display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onChange={(event, selectedTime) => {
+          onValueChange={(event, selectedTime) => {
             setShowLogoutPicker(false);
             if (selectedTime) setLogoutTime(selectedTime);
           }}
+          onDismiss={() => setShowLogoutPicker(false)}
         />
       )}
     </SafeAreaView>

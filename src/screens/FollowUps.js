@@ -378,6 +378,7 @@ const FollowUps = ({ navigation }) => {
                 setFollowUpDateFilter(selectedDate);
               }
             }}
+            onDismiss={() => setShowFollowUpDatePicker(false)}
           />
         )}
 

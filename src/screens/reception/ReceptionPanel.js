@@ -7,7 +7,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { db, auth } from '../../firebase';
 import AppointmentCard from '../../components/AppointmentCard';
 import { signOut } from 'firebase/auth';
-import { collection, query, where, getDocs, onSnapshot, updateDoc, doc, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs, onSnapshot, updateDoc, doc, serverTimestamp, orderBy, limit } from 'firebase/firestore';
 import { User, Phone, Clipboard, Calendar, Search, RefreshCw, ChevronRight, MapPin, UserCheck, Clock, CheckCircle, Home, CalendarPlus, Fingerprint, Users, LogOut, X, ArrowUp, ArrowDown, MessageCircle, CalendarClock } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 
@@ -150,84 +150,239 @@ const getCanonicalBranchName = (name) => {
   if (normalized.includes('madhapur')) return 'Madhapur Branch';
   if (normalized.includes('chandnagar') || normalized.includes('chandanagar') || normalized.includes('chanda nagar')) return 'Chandanagar Branch';
   if (normalized.includes('kukatpally')) return 'Kukatpally Branch';
+  if (normalized.includes('dilsukhnagar') || normalized.includes('dilshuknagar') || normalized.includes('dsnr')) return 'Dilshuknagar Branch';
+  if (normalized.includes('nallagandla')) return 'Nallagandla Branch';
   return name.replace(/\b[a-z]/g, (char) => char.toUpperCase()).replace(/\s+/g, ' ').trim();
+};
+
+const getBranchNamesList = (branchId, branchName) => {
+  const branchVariations = new Set();
+  const checkAndAdd = (val) => {
+    if (!val) return;
+    const lower = val.toLowerCase().trim();
+    branchVariations.add(val);
+    branchVariations.add(lower);
+    branchVariations.add(val.toUpperCase());
+    if (lower.includes('kphb')) {
+      branchVariations.add('KPHB');
+      branchVariations.add('KPHB Branch');
+      branchVariations.add('Kphb');
+      branchVariations.add('kphb');
+    } else if (lower.includes('chnr') || lower.includes('chandanagar') || lower.includes('chandnagar')) {
+      branchVariations.add('Chandnagar');
+      branchVariations.add('Chandnagar Branch');
+      branchVariations.add('Chandanagar');
+      branchVariations.add('CHANDNAGAR');
+    } else if (lower.includes('dsnr') || lower.includes('dilsukhnagar') || lower.includes('dilshuknagar')) {
+      branchVariations.add('Dilshuknagar');
+      branchVariations.add('Dilshuknagar Branch');
+      branchVariations.add('Dilsukhnagar');
+    } else if (lower.includes('nallagandla')) {
+      branchVariations.add('Nallagandla');
+      branchVariations.add('Nallagandla Branch');
+    }
+  };
+  checkAndAdd(branchId);
+  checkAndAdd(branchName);
+  return Array.from(branchVariations);
+};
+
+const normalizeDateToYYYYMMDD = (dateStr) => {
+  if (!dateStr) return '';
+
+  if (dateStr.seconds) {
+    const d = new Date(dateStr.seconds * 1000);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  if (typeof dateStr !== 'string') {
+    try {
+      const d = new Date(dateStr);
+      if (!isNaN(d.getTime())) {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      }
+    } catch (e) { }
+    return '';
+  }
+
+  if (dateStr.includes('T')) {
+    return dateStr.split('T')[0];
+  }
+  if (dateStr.includes('/')) {
+    const parts = dateStr.split('/');
+    if (parts.length === 3) {
+      if (parts[2].length === 4) {
+        return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+      }
+    }
+  }
+  if (dateStr.includes('-')) {
+    const parts = dateStr.split('-');
+    if (parts.length === 3) {
+      if (parts[0].length === 4) {
+        return dateStr;
+      } else {
+        return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+      }
+    }
+  }
+  try {
+    const d = new Date(dateStr);
+    if (!isNaN(d.getTime())) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+  } catch (e) { }
+  return dateStr;
 };
 
 const isTodayOrYesterday = (dateStr) => {
   if (!dateStr) return false;
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
+  const localToday = new Date();
+  const yyyy = localToday.getFullYear();
+  const mm = String(localToday.getMonth() + 1).padStart(2, '0');
+  const dd = String(localToday.getDate()).padStart(2, '0');
+  const todayStr = `${yyyy}-${mm}-${dd}`;
 
-  const parseDateComponents = (dStr) => {
-    let d = null;
-    if (typeof dStr === 'string' && dStr.includes('/')) {
-      const parts = dStr.split('/');
-      if (parts.length === 3) {
-        if (parts[0].length === 4) {
-          d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-        } else {
-          d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-        }
-      }
-    } else if (typeof dStr === 'string' && dStr.includes('-')) {
-      const parts = dStr.split('-');
-      if (parts.length === 3) {
-        if (parts[0].length === 4) {
-          d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-        } else {
-          d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-        }
-      }
-    } else {
-      try { d = new Date(dStr); } catch (e) { }
-    }
-    return d;
-  };
+  const yesterdayObj = new Date(localToday.getTime() - 24 * 60 * 60 * 1000);
+  const yyyyYest = yesterdayObj.getFullYear();
+  const mmYest = String(yesterdayObj.getMonth() + 1).padStart(2, '0');
+  const ddYest = String(yesterdayObj.getDate()).padStart(2, '0');
+  const yesterdayStr = `${yyyyYest}-${mmYest}-${ddYest}`;
 
-  const d = parseDateComponents(dateStr);
-  if (d && !isNaN(d.getTime())) {
-    d.setHours(0, 0, 0, 0);
-    today.setHours(0, 0, 0, 0);
-    yesterday.setHours(0, 0, 0, 0);
-    return d.getTime() === today.getTime() || d.getTime() === yesterday.getTime();
-  }
-  return false;
+  const pDateStr = normalizeDateToYYYYMMDD(dateStr);
+  return pDateStr === todayStr || pDateStr === yesterdayStr;
 };
 
 const isMatchingSelectedDate = (dateStr, selDate) => {
   if (!dateStr || !selDate) return false;
+  const pDateStr = normalizeDateToYYYYMMDD(dateStr);
+  const d = new Date(selDate);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const targetStr = `${y}-${m}-${day}`;
+  return pDateStr === targetStr;
+};
 
-  let d = null;
-  if (typeof dateStr === 'string' && dateStr.includes('/')) {
-    const parts = dateStr.split('/');
-    if (parts.length === 3) {
-      if (parts[0].length === 4) {
-        d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-      } else {
-        d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-      }
-    }
-  } else if (typeof dateStr === 'string' && dateStr.includes('-')) {
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-      if (parts[0].length === 4) {
-        d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-      } else {
-        d = new Date(parseInt(parts[2], 10), parseInt(parts[1], 10) - 1, parseInt(parts[0], 10));
-      }
-    }
-  } else {
-    try { d = new Date(dateStr); } catch (e) { }
-  }
+const normalizeBranch = (branch) => {
+  if (!branch) return '';
+  const str = branch.toLowerCase().trim();
+  if (str.includes('kphb')) return 'kphb';
+  if (str.includes('chnr') || str.includes('chandanagar') || str.includes('chandnagar')) return 'chandnagar';
+  if (str.includes('dsnr') || str.includes('dilsukhnagar') || str.includes('dilshuknagar')) return 'dilshuknagar';
+  if (str.includes('nallagandla')) return 'nallagandla';
+  return str.replace(/\s*branch\s*/i, '').trim();
+};
 
-  if (d && !isNaN(d.getTime())) {
-    d.setHours(0, 0, 0, 0);
-    const s = new Date(selDate);
-    s.setHours(0, 0, 0, 0);
-    return d.getTime() === s.getTime();
+const matchBranchHelper = (userData, item) => {
+  if (!userData) return false;
+  if (userData.role === 'admin' || userData.role === 'superadmin') return true;
+
+  const uBranchId = userData.branchId || '';
+  const uBranchName = userData.branchName || '';
+
+  if (uBranchId || uBranchName) {
+    if (!item) return false;
+    const iBranchId = item.branchId || item.raw?.branchId || '';
+    const iBranchName = item.branchName || item.raw?.branchName || '';
+
+    const normVal = normalizeBranch(iBranchId);
+    const normName = normalizeBranch(iBranchName);
+    const normUserId = normalizeBranch(uBranchId);
+    const normUserName = normalizeBranch(uBranchName);
+
+    if (normUserId && (normVal === normUserId || normName === normUserId)) return true;
+    if (normUserName && (normVal === normUserName || normName === normUserName)) return true;
+
+    if (iBranchId && (iBranchId === uBranchId || iBranchId === uBranchName)) return true;
+    if (iBranchName && (iBranchName === uBranchName || iBranchName === uBranchId)) return true;
+
+    return false;
   }
   return false;
+};
+
+const isSlotBlockedByNoShow = (slotTimeStr, dateString, noShows) => {
+  if (!noShows || noShows.length === 0) return false;
+  
+  const parseTimeToMinutes = (timeStr) => {
+    const match = timeStr.match(/(\d+):(\d+)\s*(AM|PM)/i);
+    if (!match) return 0;
+    let hours = parseInt(match[1], 10);
+    const minutes = parseInt(match[2], 10);
+    const ampm = match[3].toUpperCase();
+    if (ampm === 'PM' && hours < 12) hours += 12;
+    if (ampm === 'AM' && hours === 12) hours = 0;
+    return hours * 60 + minutes;
+  };
+  
+  const slotMin = parseTimeToMinutes(slotTimeStr);
+  
+  for (const ns of noShows) {
+    if (ns.type === 'date_range') {
+      if (dateString < ns.startDate || dateString > ns.endDate) {
+        continue;
+      }
+    } else {
+      if (ns.date !== dateString) {
+        continue;
+      }
+    }
+    
+    if (ns.type === 'session') {
+      if (ns.session === 'all') {
+        return true;
+      }
+      if (ns.session === 'morning') {
+        if (slotMin < 840) return true; // before 2:00 PM
+      }
+      if (ns.session === 'evening') {
+        if (slotMin >= 840) return true; // after 2:00 PM
+      }
+    } else if (ns.type === 'time_range') {
+      const parse24hToMinutes = (tStr) => {
+        if (!tStr) return 0;
+        const parts = tStr.split(':');
+        if (parts.length < 2) return 0;
+        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+      };
+      const nsStart = parse24hToMinutes(ns.startTime);
+      const nsEnd = parse24hToMinutes(ns.endTime);
+      if (slotMin >= nsStart && slotMin < nsEnd) {
+        return true;
+      }
+    } else {
+      // type === 'date'
+      return true;
+    }
+  }
+  return false;
+};
+
+const getDisplayBranchHelper = (userData, item) => {
+  const knownBranches = ['KPHB Branch', 'Madhapur Branch', 'Chandanagar Branch', 'Kukatpally Branch', 'Dilshuknagar Branch', 'Nallagandla Branch'];
+  
+  const itemBranch = getCanonicalBranchName(item.branchName || item.branchId);
+  if (knownBranches.includes(itemBranch)) {
+    return itemBranch;
+  }
+  
+  if (userData) {
+    const userBranchName = getCanonicalBranchName(userData.branchName);
+    if (knownBranches.includes(userBranchName)) return userBranchName;
+    const userBranchId = getCanonicalBranchName(userData.branchId);
+    if (knownBranches.includes(userBranchId)) return userBranchId;
+  }
+  return itemBranch || 'N/A';
 };
 
 const CANONICAL_DOCTORS = [
@@ -250,6 +405,167 @@ const CANONICAL_BRANCHES = [
 const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) => {
   const { userData } = useAuth();
   const [internalMode, setInternalMode] = useState(mode);
+  const [subTab, setSubTab] = useState('completed'); // 'completed' | 'history'
+  const [historicalPatients, setHistoricalPatients] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historySearchQuery, setHistorySearchQuery] = useState('');
+  const [filteredHistory, setFilteredHistory] = useState([]);
+  const [completedSearchQuery, setCompletedSearchQuery] = useState('');
+
+  const [debouncedHistorySearch, setDebouncedHistorySearch] = useState('');
+
+  useEffect(() => {
+    if (historySearchQuery.trim()) {
+      setLoadingHistory(true);
+    }
+    const handler = setTimeout(() => {
+      setDebouncedHistorySearch(historySearchQuery);
+    }, 500);
+    return () => clearTimeout(handler);
+  }, [historySearchQuery]);
+
+  useEffect(() => {
+    if (!userData || subTab !== 'history') return;
+
+    const isRestricted = userData.role !== 'admin' && userData.role !== 'superadmin' && (userData.branchId || userData.branchName);
+
+    if (!debouncedHistorySearch.trim()) {
+      // 1. Empty search text: load branch patients
+      setLoadingHistory(true);
+
+      let q;
+      if (isRestricted) {
+        const branchNames = getBranchNamesList(userData.branchId, userData.branchName);
+        q = query(
+          collection(db, 'patients'),
+          where('branchId', 'in', branchNames),
+          limit(200)
+        );
+      } else {
+        q = query(
+          collection(db, 'patients'),
+          limit(200)
+        );
+      }
+
+      const unsubscribe = onSnapshot(q, (snapshot) => {
+        const list = [];
+        snapshot.forEach(docSnap => {
+          const p = docSnap.data();
+          const displayBranch = getDisplayBranchHelper(userData, p);
+          list.push({
+            id: docSnap.id,
+            ...p,
+            branchName: displayBranch,
+            branchId: displayBranch
+          });
+        });
+
+        // Client-side sort by createdAt descending
+        list.sort((a, b) => {
+          const timeA = (a.createdAt && typeof a.createdAt.toDate === 'function') ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+          const timeB = (b.createdAt && typeof b.createdAt.toDate === 'function') ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+          return timeB - timeA;
+        });
+
+        setHistoricalPatients(list);
+        setLoadingHistory(false);
+      }, (error) => {
+        console.error("Error fetching historical branch patients:", error);
+        setLoadingHistory(false);
+      });
+
+      return () => unsubscribe();
+    } else {
+      // 2. Active search: global deep search across patients collection without branch filter (matches Web)
+      const fetchGlobalPatients = async () => {
+        setLoadingHistory(true);
+        try {
+          const queryText = debouncedHistorySearch.trim();
+          const textLower = queryText.toLowerCase();
+          const textCapitalized = queryText.charAt(0).toUpperCase() + queryText.slice(1).toLowerCase();
+          const textUpper = queryText.toUpperCase();
+
+          const promises = [];
+
+          if (/^\d+$/.test(queryText)) {
+            const cleanPhone = queryText.slice(-10);
+            const q1 = query(collection(db, 'patients'), where('phone', '==', cleanPhone));
+            promises.push(getDocs(q1));
+          } else {
+            const q1 = query(collection(db, 'patients'), where('fullName', '>=', textCapitalized), where('fullName', '<=', textCapitalized + '\uf8ff'), limit(20));
+            promises.push(getDocs(q1));
+
+            const q2 = query(collection(db, 'patients'), where('fullName', '>=', textLower), where('fullName', '<=', textLower + '\uf8ff'), limit(20));
+            promises.push(getDocs(q2));
+
+            const q3 = query(collection(db, 'patients'), where('fullName', '>=', textUpper), where('fullName', '<=', textUpper + '\uf8ff'), limit(20));
+            promises.push(getDocs(q3));
+
+            const qReg = query(
+              collection(db, 'patients'),
+              where('registrationId', '>=', textUpper),
+              where('registrationId', '<=', textUpper + '\uf8ff'),
+              limit(20)
+            );
+            promises.push(getDocs(qReg));
+          }
+
+          const snaps = await Promise.all(promises);
+          const results = [];
+          const seenIds = new Set();
+
+          snaps.forEach(snap => {
+            snap.forEach(docSnap => {
+              if (!seenIds.has(docSnap.id)) {
+                seenIds.add(docSnap.id);
+                const p = docSnap.data();
+                const displayBranch = getDisplayBranchHelper(userData, p);
+                results.push({
+                  id: docSnap.id,
+                  ...p,
+                  branchName: displayBranch,
+                  branchId: displayBranch
+                });
+              }
+            });
+          });
+
+          // Client-side sort by createdAt descending
+          results.sort((a, b) => {
+            const timeA = (a.createdAt && typeof a.createdAt.toDate === 'function') ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+            const timeB = (b.createdAt && typeof b.createdAt.toDate === 'function') ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+            return timeB - timeA;
+          });
+
+          setHistoricalPatients(results);
+        } catch (e) {
+          console.error("Error globally searching patients in mobile app:", e);
+        } finally {
+          setLoadingHistory(false);
+        }
+      };
+
+      fetchGlobalPatients();
+    }
+  }, [userData, subTab, debouncedHistorySearch]);
+
+  useEffect(() => {
+    if (!historySearchQuery.trim()) {
+      setFilteredHistory(historicalPatients);
+      return;
+    }
+    const qLower = historySearchQuery.toLowerCase().trim();
+    const filtered = historicalPatients.filter(p => {
+      return (
+        p.fullName?.toLowerCase().includes(qLower) ||
+        p.phone?.toLowerCase().includes(qLower) ||
+        p.regId?.toLowerCase().includes(qLower) ||
+        p.registrationId?.toLowerCase().includes(qLower)
+      );
+    });
+    setFilteredHistory(filtered);
+  }, [historySearchQuery, historicalPatients]);
   const [activePackageMobiles, setActivePackageMobiles] = useState(new Set());
   const [selectedDate, setSelectedDate] = useState(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -257,11 +573,11 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
   const [doctorModalVisible, setDoctorModalVisible] = useState(false);
   const [selectedBranchFilter, setSelectedBranchFilter] = useState('all');
   const [selectedDoctorFilter, setSelectedDoctorFilter] = useState('all');
-  const [selectedStatusFilter, setSelectedStatusFilter] = useState('upcoming');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState('completed');
 
   useEffect(() => {
-    if (userData?.role === 'receptionist' && userData?.branchId) {
-      setSelectedBranchFilter(getCanonicalBranchName(userData.branchId));
+    if (userData?.role === 'receptionist' && (userData?.branchName || userData?.branchId)) {
+      setSelectedBranchFilter(getCanonicalBranchName(userData.branchName || userData.branchId));
     }
   }, [userData]);
 
@@ -287,6 +603,36 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
     completed: 0
   });
   const [refreshing, setRefreshing] = useState(false);
+
+  const completedHistoryList = React.useMemo(() => {
+    const list = [];
+    if (!allPatients) return list;
+    allPatients.forEach(p => {
+      const s = (p.status || '').toLowerCase();
+      if (s === 'completed' || s === 'done') {
+        list.push(p);
+      }
+    });
+    // Sort chronologically (most recent first)
+    return list.sort((a, b) => {
+      const timeA = getAppointmentTimestamp(a.appointmentDate, a.appointmentTime);
+      const timeB = getAppointmentTimestamp(b.appointmentDate, b.appointmentTime);
+      return timeB - timeA;
+    });
+  }, [allPatients]);
+
+  const filteredCompletedHistory = React.useMemo(() => {
+    if (!completedSearchQuery.trim()) return completedHistoryList;
+    const qLower = completedSearchQuery.toLowerCase().trim();
+    return completedHistoryList.filter(p => {
+      return (
+        p.fullName?.toLowerCase().includes(qLower) ||
+        p.phone?.toLowerCase().includes(qLower) ||
+        (p.regId && p.regId.toLowerCase().includes(qLower)) ||
+        p.doctor?.toLowerCase().includes(qLower)
+      );
+    });
+  }, [completedHistoryList, completedSearchQuery]);
 
   const uniqueBranches = React.useMemo(() => {
     const branches = new Set(CANONICAL_BRANCHES);
@@ -394,6 +740,56 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
       const collName = rescheduleItem._type === 'online' ? 'appointments' : 'patients';
       const docRef = doc(db, collName, rescheduleItem.id);
 
+      // Resolve doctorId from users collection
+      let docIdResolved = rescheduleItem.doctorId || '';
+      try {
+        const qDocs = query(
+          collection(db, 'users'),
+          where('role', '==', 'doctor')
+        );
+        const snapDocs = await getDocs(qDocs);
+        const cleanTarget = rescheduleDoctor.toLowerCase().replace(/^dr\.\s*/, '').replace(/^dr\s*/, '').replace(/[^a-z0-9]/g, '');
+        snapDocs.forEach(dDoc => {
+          const u = dDoc.data();
+          const cleanName = (u.name || '').toLowerCase().replace(/^dr\.\s*/, '').replace(/^dr\s*/, '').replace(/[^a-z0-9]/g, '');
+          if (cleanName === cleanTarget) {
+            docIdResolved = dDoc.id;
+          }
+        });
+      } catch (docErr) {
+        console.error("Error resolving doctorId on reschedule:", docErr);
+      }
+
+      if (docIdResolved) {
+        try {
+          const qNoShows = query(
+            collection(db, 'doctor_no_shows'),
+            where('doctorId', '==', docIdResolved)
+          );
+          const snapNoShows = await getDocs(qNoShows);
+          const activeNoShows = [];
+          const normFormBranch = rescheduleBranch.toLowerCase().replace(/\s*branch\s*/i, '').trim();
+          snapNoShows.forEach(docSnap => {
+            const ns = docSnap.data();
+            const nsBranch = (ns.branchName || ns.branchId || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+            if (nsBranch === normFormBranch) {
+              activeNoShows.push(ns);
+            }
+          });
+
+          const slotTimeStr = rescheduleItem.appointmentTime || rescheduleItem.timeSlot || '10:00 AM';
+          if (isSlotBlockedByNoShow(slotTimeStr, dateDash, activeNoShows)) {
+            Alert.alert(
+              'Doctor Unavailable',
+              `Cannot reschedule: Dr. ${rescheduleDoctor} is marked as NO SHOW (unavailable) at ${rescheduleBranch} for this time period.`
+            );
+            return;
+          }
+        } catch (nsErr) {
+          console.error("Error checking doctor no show on mobile panel reschedule:", nsErr);
+        }
+      }
+
       const updateData = {
         branchId: rescheduleBranch,
         branchName: rescheduleBranch,
@@ -401,6 +797,10 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
         isRescheduled: true,
         lastRescheduledAt: serverTimestamp()
       };
+
+      if (docIdResolved) {
+        updateData.doctorId = docIdResolved;
+      }
 
       if (rescheduleItem._type === 'online') {
         updateData.dateString = dateDash;
@@ -568,15 +968,18 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
     const processAndMerge = () => {
       let combined = [...walkins, ...onlineBookings];
 
-      // Filter by receptionist branch if restricted
-      const isReceptionist = userData?.role === 'receptionist';
-      if (isReceptionist && userData?.branchId) {
-        const userBranch = getCanonicalBranchName(userData.branchId);
-        combined = combined.filter(p => {
-          const pBranch = getCanonicalBranchName(p.branchName || p.branchId);
-          return pBranch === userBranch;
-        });
-      }
+      // Filter by receptionist branch using robust matchBranchHelper
+      combined = combined.filter(p => matchBranchHelper(userData, p));
+
+      // Resolve branch display names to prevent random letters/numbers showing in location map-pin chips
+      combined = combined.map(p => {
+        const displayBranch = getDisplayBranchHelper(userData, p);
+        return {
+          ...p,
+          branchName: displayBranch,
+          branchId: displayBranch
+        };
+      });
 
       // Sort in-memory date-wise: earliest scheduled date & time first
       const sortedData = combined.sort((a, b) => {
@@ -868,27 +1271,26 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
 
   const PatientCard = ({ patient, queueNumber }) => {
     const statusInfo = getStatusStyle(patient.status);
-
-    // Generate initials for avatar
     const initials = patient.fullName
       ? patient.fullName.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase()
       : 'P';
 
     const sPat = (patient.status || '').toLowerCase();
     const isWaiting = sPat === 'waiting' || sPat === 'pending' || sPat === 'confirmed' || sPat === 'booked';
+    const isCompletedTab = subTab === 'completed';
 
     return (
-      <Surface style={styles.patientCard}>
+      <Surface style={[styles.patientCard, isCompletedTab && { padding: 12, borderRadius: 12, marginBottom: 8 }]}>
         <View style={styles.cardHeader}>
           {/* Circular patient avatar */}
           <Avatar.Text
-            size={44}
+            size={isCompletedTab ? 36 : 44}
             label={initials}
             style={{ backgroundColor: COLORS.secondary + '15' }}
-            labelStyle={{ color: COLORS.secondary, fontWeight: '800', fontSize: 13 }}
+            labelStyle={{ color: COLORS.secondary, fontWeight: '800', fontSize: isCompletedTab ? 11 : 13 }}
           />
 
-          <View style={{ flex: 1, marginLeft: 12 }}>
+          <View style={{ flex: 1, marginLeft: isCompletedTab ? 10 : 12 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
               {queueNumber ? (
                 <View style={{
@@ -910,14 +1312,14 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
                   <Text style={{ color: '#ef4444', fontSize: 10, fontWeight: '800' }}>Q?</Text>
                 </View>
               ) : null}
-              <Text style={styles.patientName}>{patient.fullName}</Text>
+              <Text style={[styles.patientName, isCompletedTab && { fontSize: 13 }]}>{patient.fullName}</Text>
               {patient._type === 'online' ? (
                 <View style={styles.onlineBadge}>
                   <Text style={styles.onlineBadgeText}>ONLINE</Text>
                 </View>
               ) : (
                 patient.regId ? (
-                  <Text style={styles.patientRegId}> ({patient.regId})</Text>
+                  <Text style={[styles.patientRegId, isCompletedTab && { fontSize: 11 }]}> ({patient.regId})</Text>
                 ) : null
               )}
               {activePackageMobiles.has(patient.phone) && (
@@ -937,12 +1339,30 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
                   }}>PKG</Text>
                 </View>
               )}
+              {(patient.isOnline || patient.source === 'appointments' || patient._type === 'online' || patient.source === 'UserApp' || patient.source === 'Patient App' || patient.raw?.source === 'appointments' || patient.raw?.source === 'UserApp' || patient.raw?.source === 'Patient App') && (
+                <View style={{
+                  backgroundColor: '#f5f3ff',
+                  borderColor: '#ddd6fe',
+                  borderWidth: 1,
+                  borderRadius: 6,
+                  paddingHorizontal: 4,
+                  paddingVertical: 1,
+                  marginLeft: 2
+                }}>
+                  <Text style={{
+                    color: '#7c3aed',
+                    fontSize: 7,
+                    fontWeight: '800',
+                    letterSpacing: 0.3
+                  }}>APP</Text>
+                </View>
+              )}
             </View>
 
             <View style={styles.infoRow}>
-              <Phone size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
-              <Text style={styles.patientInfoText}>{patient.phone}</Text>
-              {patient.email ? (
+              <Phone size={10} color={COLORS.muted} style={{ marginRight: 4 }} />
+              <Text style={[styles.patientInfoText, isCompletedTab && { fontSize: 10 }]}>{patient.phone}</Text>
+              {patient.email && !isCompletedTab ? (
                 <>
                   <Text style={styles.patientInfoDot}> • </Text>
                   <Text style={styles.patientInfoText} numberOfLines={1}>{patient.email}</Text>
@@ -951,269 +1371,306 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
             </View>
           </View>
 
-          <TouchableOpacity
-            style={styles.viewDetailsArrow}
-            onPress={() => navigation.navigate('PatientProfile', { patientId: patient.id })}
-          >
-            <ChevronRight size={18} color={COLORS.muted} />
-          </TouchableOpacity>
+          {isCompletedTab ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {/* WhatsApp button right in the header */}
+              <TouchableOpacity
+                style={{
+                  width: 32,
+                  height: 32,
+                  borderRadius: 16,
+                  backgroundColor: '#ecfdf5',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderWidth: 1,
+                  borderColor: '#a7f3d0'
+                }}
+                onPress={() => handleWhatsAppContact(patient.phone, patient.fullName)}
+              >
+                <WhatsAppIcon size={16} color="#10b981" />
+              </TouchableOpacity>
+              
+              <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg, borderColor: statusInfo.border, paddingHorizontal: 8, paddingVertical: 2 }]}>
+                <Text style={[styles.statusBadgeText, { color: statusInfo.text, fontSize: 9 }]}>{statusInfo.label}</Text>
+              </View>
+            </View>
+          ) : (
+            <TouchableOpacity
+              style={styles.viewDetailsArrow}
+              onPress={() => navigation.navigate('PatientProfile', { patientId: patient.id })}
+            >
+              <ChevronRight size={18} color={COLORS.muted} />
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Footer Details Tag Chips Row */}
-        <View style={styles.cardFooter}>
-          <View style={styles.metaChipRow}>
-            <View style={styles.tagChipStyle}>
-              <Calendar size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+        <View style={[styles.cardFooter, isCompletedTab && { marginTop: 8, paddingTop: 8 }]}>
+          <View style={[styles.metaChipRow, isCompletedTab && { gap: 4 }]}>
+            <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+              <Calendar size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
               <Text style={styles.tagChipText} numberOfLines={1}>{patient.appointmentDate || 'No Date'}</Text>
             </View>
-            <View style={styles.tagChipStyle}>
-              <MapPin size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+            <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+              <MapPin size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
               <Text style={styles.tagChipText} numberOfLines={1}>{getCanonicalBranchName(patient.branchName || patient.branchId) || 'N/A'}</Text>
             </View>
-            <View style={styles.tagChipStyle}>
-              <UserCheck size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+            <View style={[styles.tagChipStyle, isCompletedTab && { paddingHorizontal: 6, paddingVertical: 2 }]}>
+              <UserCheck size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
               <Text style={styles.tagChipText} numberOfLines={1}>{getCanonicalDoctorName(patient.doctor) || 'General Doctor'}</Text>
             </View>
           </View>
 
-          {/* Dynamic Status Badge matching mockup details */}
-          <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg, borderColor: statusInfo.border }]}>
-            <Text style={[styles.statusBadgeText, { color: statusInfo.text }]}>{statusInfo.label}</Text>
-          </View>
-        </View>
-
-        {/* Action Buttons Row */}
-        <View style={styles.cardActionRow}>
-          {/* WhatsApp icon button */}
-          <TouchableOpacity
-            style={styles.iconCircleGreen}
-            onPress={() => handleWhatsAppContact(patient.phone, patient.fullName)}
-          >
-            <WhatsAppIcon size={17} color="#25d366" />
-          </TouchableOpacity>
-          {/* Reschedule icon button */}
-          <TouchableOpacity
-            style={styles.iconCircleBlue}
-            onPress={() => openRescheduleModal(patient)}
-          >
-            <CalendarClock size={17} color={COLORS.secondary} />
-          </TouchableOpacity>
-          {isWaiting && (
-            <View style={styles.queueControls}>
-              <TouchableOpacity
-                style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8, marginRight: 6 }}
-                onPress={() => handleMoveQueue(patient, 'up')}
-              >
-                <ArrowUp size={18} color="#258ec8" />
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
-                onPress={() => handleMoveQueue(patient, 'down')}
-              >
-                <ArrowDown size={18} color="#258ec8" />
-              </TouchableOpacity>
+          {!isCompletedTab && (
+            /* Dynamic Status Badge matching mockup details */
+            <View style={[styles.statusBadge, { backgroundColor: statusInfo.bg, borderColor: statusInfo.border }]}>
+              <Text style={[styles.statusBadgeText, { color: statusInfo.text }]}>{statusInfo.label}</Text>
             </View>
           )}
         </View>
+
+        {/* Action Buttons Row */}
+        {!isCompletedTab && (
+          <View style={styles.cardActionRow}>
+            {/* WhatsApp icon button */}
+            <TouchableOpacity
+              style={styles.iconCircleGreen}
+              onPress={() => handleWhatsAppContact(patient.phone, patient.fullName)}
+            >
+              <WhatsAppIcon size={17} color="#25d366" />
+            </TouchableOpacity>
+            {/* Reschedule icon button */}
+            <TouchableOpacity
+              style={styles.iconCircleBlue}
+              onPress={() => openRescheduleModal(patient)}
+            >
+              <CalendarClock size={17} color={COLORS.secondary} />
+            </TouchableOpacity>
+            {isWaiting && (
+              <View style={styles.queueControls}>
+                <TouchableOpacity
+                  style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8, marginRight: 6 }}
+                  onPress={() => handleMoveQueue(patient, 'up')}
+                >
+                  <ArrowUp size={18} color="#258ec8" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
+                  onPress={() => handleMoveQueue(patient, 'down')}
+                >
+                  <ArrowDown size={18} color="#258ec8" />
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        )}
       </Surface>
     );
   };
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      {loading && filteredPatients.length === 0 ? (
-        <ActivityIndicator color={COLORS.secondary} style={{ marginTop: 40 }} />
+      {/* Static Top Header */}
+      <View style={styles.header}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.headerTitle}>Patient Records</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3 }}>
+            <MapPin size={11} color={COLORS.primary} style={{ marginRight: 4 }} />
+            <Text style={styles.headerSubtitle}>
+              {getCanonicalBranchName(userData?.branchName || userData?.branchId) || 'Branch'}
+            </Text>
+          </View>
+        </View>
+        {subTab === 'completed' && (
+          <TouchableOpacity style={styles.refreshBtnCircle} onPress={fetchAllPatients}>
+            <RefreshCw size={15} color={COLORS.secondary} />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Sub-tab Switcher immediately below Top Header */}
+      <View style={styles.subTabBar}>
+        <TouchableOpacity
+          style={[styles.subTabButton, subTab === 'completed' && styles.subTabButtonActive]}
+          onPress={() => setSubTab('completed')}
+        >
+          <Text 
+            style={[styles.subTabText, subTab === 'completed' && styles.subTabTextActive]}
+            adjustsFontSizeToFit={true}
+            numberOfLines={1}
+          >
+            Completed Today/Yest
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.subTabButton, subTab === 'history' && styles.subTabButtonActive]}
+          onPress={() => setSubTab('history')}
+        >
+          <Text 
+            style={[styles.subTabText, subTab === 'history' && styles.subTabTextActive]}
+            adjustsFontSizeToFit={true}
+            numberOfLines={1}
+          >
+            Search Patient Files
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {subTab === 'completed' ? (
+        loading && filteredCompletedHistory.length === 0 ? (
+          <ActivityIndicator color={COLORS.secondary} style={{ marginTop: 40 }} />
+        ) : (
+          <FlatList
+            data={filteredCompletedHistory}
+            keyExtractor={item => item.id}
+            renderItem={({ item }) => (
+              <View style={{ paddingHorizontal: 16 }}>
+                {item._type === 'online' ? (
+                  <AppointmentCard
+                    appointment={item}
+                    queueNumber=""
+                    onRefresh={fetchAllPatients}
+                    onReschedule={openRescheduleModal}
+                    onMoveQueue={handleMoveQueue}
+                    onWhatsApp={handleWhatsAppContact}
+                    isCompletedTab={true}
+                  />
+                ) : (
+                  <PatientCard patient={item} queueNumber="" />
+                )}
+              </View>
+            )}
+            contentContainerStyle={styles.contentScroll}
+            showsVerticalScrollIndicator={false}
+            initialNumToRender={8}
+            maxToRenderPerBatch={10}
+            windowSize={5}
+            removeClippedSubviews={true}
+            refreshControl={
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                colors={[COLORS.secondary]}
+                tintColor={COLORS.secondary}
+              />
+            }
+            ListHeaderComponent={
+              <View>
+                {/* PREMIUM OUTLINED SEARCH BAR ONLY (Title removed from scrollable header) */}
+                <View style={styles.searchContainer}>
+                  <View style={styles.searchBarWrapper}>
+                    <Search size={18} color="#94a3b8" style={{ marginRight: 6 }} />
+                    <TextInput
+                      placeholder="Search completed by name, phone, doctor..."
+                      placeholderTextColor="#94a3b8"
+                      value={completedSearchQuery}
+                      onChangeText={setCompletedSearchQuery}
+                      style={styles.searchFieldInput}
+                    />
+                    {completedSearchQuery ? (
+                      <TouchableOpacity onPress={() => setCompletedSearchQuery('')} style={styles.clearSearchBtn}>
+                        <X size={16} color="#64748b" />
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                </View>
+              </View>
+            }
+            ListEmptyComponent={
+              <View style={[styles.emptyContainer, { paddingHorizontal: 16 }]}>
+                <Clipboard size={44} color={COLORS.border} />
+                <Text style={styles.emptyText}>No completed appointments found for today or yesterday.</Text>
+              </View>
+            }
+            ListFooterComponent={<View style={{ height: 110 }} />}
+          />
+        )
       ) : (
         <FlatList
-          data={filteredPatients}
+          data={filteredHistory}
           keyExtractor={item => item.id}
           renderItem={({ item }) => (
             <View style={{ paddingHorizontal: 16 }}>
-              {item._type === 'online' ? (
-                <AppointmentCard
-                  appointment={item}
-                  queueNumber={getQueueNumberMobile(item)}
-                  onRefresh={fetchAllPatients}
-                  onReschedule={openRescheduleModal}
-                  onMoveQueue={handleMoveQueue}
-                  onWhatsApp={handleWhatsAppContact}
-                />
-              ) : (
-                <PatientCard patient={item} queueNumber={getQueueNumberMobile(item)} />
-              )}
+              <Surface style={styles.patientCard}>
+                <View style={styles.cardHeader}>
+                  <Avatar.Text
+                    size={44}
+                    label={item.fullName ? item.fullName.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'P'}
+                    style={{ backgroundColor: COLORS.secondary + '15' }}
+                    labelStyle={{ color: COLORS.secondary, fontWeight: '800', fontSize: 13 }}
+                  />
+                  <View style={{ flex: 1, marginLeft: 12 }}>
+                    <Text style={styles.patientName}>{item.fullName}</Text>
+                    {item.regId && (
+                      <Text style={styles.patientRegId}> ({item.regId})</Text>
+                    )}
+                    <View style={styles.infoRow}>
+                      <Phone size={11} color={COLORS.muted} style={{ marginRight: 4 }} />
+                      <Text style={styles.patientInfoText}>{item.phone}</Text>
+                      {item.email ? (
+                        <>
+                          <Text style={styles.patientInfoDot}> • </Text>
+                          <Text style={styles.patientInfoText} numberOfLines={1}>{item.email}</Text>
+                        </>
+                      ) : null}
+                    </View>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.viewDetailsArrow}
+                    onPress={() => navigation.navigate('PatientProfile', { patientId: item.id })}
+                  >
+                    <ChevronRight size={18} color={COLORS.muted} />
+                  </TouchableOpacity>
+                </View>
+                <View style={styles.cardFooter}>
+                  <View style={styles.metaChipRow}>
+                    <View style={styles.tagChipStyle}>
+                      <Calendar size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+                      <Text style={styles.tagChipText}>{item.appointmentDate || 'N/A'}</Text>
+                    </View>
+                    <View style={styles.tagChipStyle}>
+                      <UserCheck size={12} color={COLORS.muted} style={{ marginRight: 4 }} />
+                      <Text style={styles.tagChipText}>{item.doctor || 'General Doctor'}</Text>
+                    </View>
+                  </View>
+                </View>
+              </Surface>
             </View>
           )}
           contentContainerStyle={styles.contentScroll}
           showsVerticalScrollIndicator={false}
-          initialNumToRender={8}
-          maxToRenderPerBatch={10}
-          windowSize={5}
-          removeClippedSubviews={true}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              colors={[COLORS.secondary]}
-              tintColor={COLORS.secondary}
-            />
-          }
           ListHeaderComponent={
             <View>
-              {/* HEADER W/ QUICK REFRESH ACTION & CALENDAR SELECTION */}
-              <View style={styles.header}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.headerTitle}>Patient Queue</Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 3, flexWrap: 'wrap' }}>
-                    <MapPin size={11} color={COLORS.primary} style={{ marginRight: 4 }} />
-                    <Text style={styles.headerSubtitle}>
-                      {selectedBranchFilter === 'all' ? 'All Branches' : selectedBranchFilter}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: COLORS.muted }}> • </Text>
-                    <Calendar size={11} color={COLORS.secondary} style={{ marginRight: 4, marginLeft: 2 }} />
-                    <Text style={styles.headerSubtitle}>
-                      {selectedDate ? selectedDate.toLocaleDateString('en-GB') : 'Today & Yesterday'}
-                    </Text>
-                    {selectedDate && (
-                      <TouchableOpacity onPress={() => setSelectedDate(null)} style={{ marginLeft: 6, padding: 2 }}>
-                        <X size={12} color="#ef4444" />
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                </View>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <TouchableOpacity
-                    style={[
-                      styles.refreshBtnCircle,
-                      selectedDate && { backgroundColor: COLORS.secondary + '20' }
-                    ]}
-                    onPress={() => setShowDatePicker(true)}
-                  >
-                    <Calendar size={15} color={selectedDate ? COLORS.secondary : COLORS.muted} />
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.refreshBtnCircle} onPress={fetchAllPatients}>
-                    <RefreshCw size={15} color={COLORS.secondary} />
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.profileBtnCircle}>
-                    <User size={16} color="white" />
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              {/* STATS COUNT MINI BAR CARD */}
-              <View style={styles.statsBar}>
-                <TouchableOpacity 
-                  onPress={() => setSelectedStatusFilter('upcoming')}
-                  style={[styles.statBoxContainer, selectedStatusFilter === 'upcoming' ? { borderLeftColor: COLORS.secondary, borderLeftWidth: 3, backgroundColor: COLORS.secondary + '10' } : { borderLeftColor: COLORS.border, borderLeftWidth: 1 }]}
-                >
-                  <Text style={[styles.statBoxVal, selectedStatusFilter === 'upcoming' ? { color: COLORS.secondary } : { color: COLORS.text }]}>{stats.upcoming}</Text>
-                  <Text style={[styles.statBoxLabel, selectedStatusFilter === 'upcoming' && { color: COLORS.secondary, fontWeight: '700' }]}>Upcoming</Text>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                  onPress={() => setSelectedStatusFilter('awaiting-payment')}
-                  style={[styles.statBoxContainer, selectedStatusFilter === 'awaiting-payment' ? { borderLeftColor: COLORS.warning, borderLeftWidth: 3, backgroundColor: COLORS.warning + '10' } : { borderLeftColor: COLORS.border, borderLeftWidth: 1 }]}
-                >
-                  <Text style={[styles.statBoxVal, selectedStatusFilter === 'awaiting-payment' ? { color: COLORS.warning } : { color: COLORS.text }]}>{stats.awaitingPayment}</Text>
-                  <Text style={[styles.statBoxLabel, selectedStatusFilter === 'awaiting-payment' && { color: COLORS.warning, fontWeight: '700' }]}>Awaiting Pay</Text>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                  onPress={() => setSelectedStatusFilter('completed')}
-                  style={[styles.statBoxContainer, selectedStatusFilter === 'completed' ? { borderLeftColor: COLORS.success, borderLeftWidth: 3, backgroundColor: COLORS.success + '10' } : { borderLeftColor: COLORS.border, borderLeftWidth: 1 }]}
-                >
-                  <Text style={[styles.statBoxVal, selectedStatusFilter === 'completed' ? { color: COLORS.success } : { color: COLORS.text }]}>{stats.completed}</Text>
-                  <Text style={[styles.statBoxLabel, selectedStatusFilter === 'completed' && { color: COLORS.success, fontWeight: '700' }]}>Completed</Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* HORIZONTAL FILTERS SCROLL VIEW */}
-              <View style={styles.filterChipsRow}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 16 }}>
-                  <Chip
-                    selected={selectedBranchFilter !== 'all'}
-                    onPress={() => {
-                      if (userData?.role !== 'receptionist') {
-                        setBranchModalVisible(true);
-                      }
-                    }}
-                    style={[styles.filterChip, selectedBranchFilter !== 'all' && styles.filterChipActive]}
-                    textStyle={[styles.filterChipText, selectedBranchFilter !== 'all' && styles.filterChipTextActive]}
-                    icon={() => <MapPin size={12} color={selectedBranchFilter !== 'all' ? COLORS.white : COLORS.muted} />}
-                  >
-                    {selectedBranchFilter === 'all' ? 'All Branches' : selectedBranchFilter}
-                  </Chip>
-
-                  <Chip
-                    selected={selectedDoctorFilter !== 'all'}
-                    onPress={() => setDoctorModalVisible(true)}
-                    style={[styles.filterChip, selectedDoctorFilter !== 'all' && styles.filterChipActive]}
-                    textStyle={[styles.filterChipText, selectedDoctorFilter !== 'all' && styles.filterChipTextActive]}
-                    icon={() => <UserCheck size={12} color={selectedDoctorFilter !== 'all' ? COLORS.white : COLORS.muted} />}
-                  >
-                    {selectedDoctorFilter === 'all' ? 'All Doctors' : selectedDoctorFilter}
-                  </Chip>
-
-                  {(selectedBranchFilter !== 'all' || selectedDoctorFilter !== 'all' || selectedDate !== null) && (
-                    <TouchableOpacity
-                      onPress={() => {
-                        setSelectedBranchFilter('all');
-                        setSelectedDoctorFilter('all');
-                        setSelectedDate(null);
-                      }}
-                      style={styles.clearAllFiltersBtn}
-                    >
-                      <Text style={styles.clearAllFiltersText}>Reset Filters</Text>
-                    </TouchableOpacity>
-                  )}
-                </ScrollView>
-              </View>
-
-              {/* PREMIUM OUTLINED SEARCH BAR */}
+              {/* Search input inside list header (Title removed from scrollable header) */}
               <View style={styles.searchContainer}>
-                <View style={[styles.searchBarWrapper, isSearchApplied && styles.searchBarWrapperActive]}>
-                  <Search size={18} color={isSearchApplied ? COLORS.secondary : '#94a3b8'} style={{ marginRight: 6 }} />
+                <View style={styles.searchBarWrapper}>
+                  <Search size={18} color="#94a3b8" style={{ marginRight: 6 }} />
                   <TextInput
-                    placeholder="Search name, phone, or doctor..."
+                    placeholder="Search history by name, phone, reg ID..."
                     placeholderTextColor="#94a3b8"
-                    value={searchQuery}
-                    onChangeText={handleLiveSearch}
-                    onSubmitEditing={handleSearchClick}
+                    value={historySearchQuery}
+                    onChangeText={setHistorySearchQuery}
                     style={styles.searchFieldInput}
-                    returnKeyType="search"
                   />
-                  {searchQuery ? (
-                    <TouchableOpacity onPress={handleClearFilter} style={styles.clearSearchBtn}>
+                  {historySearchQuery ? (
+                    <TouchableOpacity onPress={() => setHistorySearchQuery('')} style={styles.clearSearchBtn}>
                       <X size={16} color="#64748b" />
                     </TouchableOpacity>
                   ) : null}
-                  <TouchableOpacity
-                    style={[
-                      styles.searchSubmitBtn,
-                      searchQuery.trim() ? styles.searchSubmitBtnActive : styles.searchSubmitBtnDisabled
-                    ]}
-                    onPress={handleSearchClick}
-                    disabled={!searchQuery.trim()}
-                  >
-                    <Text style={[
-                      styles.searchSubmitBtnText,
-                      searchQuery.trim() ? styles.searchSubmitBtnTextActive : styles.searchSubmitBtnTextDisabled
-                    ]}>
-                      Go
-                    </Text>
-                  </TouchableOpacity>
                 </View>
-              </View>
-
-              {/* LIVE PATIENT LISTING HEADER */}
-              <View style={[styles.sectionHeaderRow, { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 4 }]}>
-                <Text style={styles.sectionHeadingText}>
-                  {isSearchApplied ? `Search Results (${filteredPatients.length})` : `All Registrations (${allPatients.length})`}
-                </Text>
               </View>
             </View>
           }
           ListEmptyComponent={
             <View style={[styles.emptyContainer, { paddingHorizontal: 16 }]}>
-              <Clipboard size={44} color={COLORS.border} />
-              <Text style={styles.emptyText}>No matching patient records found.</Text>
+              {loadingHistory ? (
+                <ActivityIndicator color={COLORS.secondary} />
+              ) : (
+                <>
+                  <Clipboard size={44} color={COLORS.border} />
+                  <Text style={styles.emptyText}>No historical records found.</Text>
+                </>
+              )}
             </View>
           }
           ListFooterComponent={<View style={{ height: 110 }} />}
@@ -1232,6 +1689,7 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
               setSelectedDate(date);
             }
           }}
+          onDismiss={() => setShowDatePicker(false)}
         />
       )}
 
@@ -1404,6 +1862,7 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
                       setRescheduleDate(date);
                     }
                   }}
+                  onDismiss={() => setShowRescheduleDatePicker(false)}
                 />
               )}
 
@@ -1479,6 +1938,40 @@ const ReceptionPanel = ({ navigation, setActiveTab, activeTab, mode = 'all' }) =
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
+  subTabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    marginHorizontal: 16,
+    marginTop: 10,
+    borderRadius: 8,
+    padding: 3,
+  },
+  subTabButton: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 6,
+  },
+  subTabButtonActive: {
+    backgroundColor: '#ffffff',
+    elevation: 1,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 1,
+  },
+  subTabText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: '#64748b',
+    textAlign: 'center',
+  },
+  subTabTextActive: {
+    color: '#0f172a',
+    fontWeight: '700',
+  },
 
   // Header Style
   header: {

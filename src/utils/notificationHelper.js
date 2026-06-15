@@ -21,10 +21,11 @@ export const AndroidNotificationPriority = {
 };
 
 // ─── SAFE NOTIFICATIONS LOADER ─────────────────────────────────────────────────
-let Notifications;
+export let Notifications;
 try {
   Notifications = require('expo-notifications');
 } catch (error) {
+  console.warn('[staffNotification] expo-notifications failed to load, falling back to dummy module:', error.message);
   Notifications = {
     isFallback: true,
     setNotificationHandler: () => {},

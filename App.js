@@ -54,6 +54,9 @@ import RewardPointClaim from './src/screens/reception/RewardPointClaim';
 import MedicineRequestList from './src/screens/reception/MedicineRequestList';
 import MedicineFormEditor from './src/screens/reception/MedicineFormEditor';
 import RevenueDashboard from './src/screens/hr/RevenueDashboard';
+import UpcomingAppointments from './src/screens/reception/UpcomingAppointmentsScreen';
+import DoctorNoShow from './src/screens/reception/DoctorNoShow';
+import MediaManager from './src/screens/reception/MediaManager';
 
 const Stack = createNativeStackNavigator();
 
@@ -70,6 +73,7 @@ const Navigation = () => {
       ) : (
         <>
           <Stack.Screen name="MainTab" component={MainTabScreen} />
+          <Stack.Screen name="UpcomingAppointments" component={UpcomingAppointments} />
           <Stack.Screen name="Dashboard" component={Dashboard} />
           <Stack.Screen name="AttendanceList" component={AttendanceList} />
           <Stack.Screen name="LeaveApprovals" component={LeaveApprovals} />
@@ -99,6 +103,8 @@ const Navigation = () => {
           <Stack.Screen name="MedicineRequestList" component={MedicineRequestList} />
           <Stack.Screen name="MedicineFormEditor" component={MedicineFormEditor} />
           <Stack.Screen name="RevenueDashboard" component={RevenueDashboard} />
+          <Stack.Screen name="DoctorNoShow" component={DoctorNoShow} />
+          <Stack.Screen name="MediaManager" component={MediaManager} />
         </>
 
       )}

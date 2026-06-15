@@ -364,8 +364,34 @@ const PackageMembers = () => {
                 <View style={styles.autocompleteBox}>
                   {patientSearchResults.map((p) => (
                     <TouchableOpacity key={p.id} style={styles.autocompleteItem} onPress={() => handleSelectPatient(p)}>
-                      <Text style={{ fontWeight: '600', fontSize: 13, color: COLORS.text }}>{p.fullName}</Text>
-                      <Text style={{ fontSize: 11, color: COLORS.muted }}>{p.phone} • {p.age} yrs</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                        <Text style={{ fontWeight: '600', fontSize: 13, color: COLORS.text }}>{p.fullName}</Text>
+                        {(p.source === 'appointments' || p._type === 'online' || p.source === 'UserApp') && (
+                          <View style={{
+                            backgroundColor: '#f5f3ff',
+                            borderColor: '#ddd6fe',
+                            borderWidth: 1,
+                            borderRadius: 6,
+                            paddingHorizontal: 4,
+                            paddingVertical: 1,
+                          }}>
+                            <Text style={{ color: '#7c3aed', fontSize: 7, fontWeight: '800', letterSpacing: 0.3 }}>APP</Text>
+                          </View>
+                        )}
+                        {p.packageId && (
+                          <View style={{
+                            backgroundColor: '#ecfdf5',
+                            borderColor: '#a7f3d0',
+                            borderWidth: 1,
+                            borderRadius: 6,
+                            paddingHorizontal: 4,
+                            paddingVertical: 1,
+                          }}>
+                            <Text style={{ color: '#059669', fontSize: 7, fontWeight: '800', letterSpacing: 0.3 }}>PKG</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>{p.phone} • {p.age} yrs</Text>
                     </TouchableOpacity>
                   ))}
                 </View>

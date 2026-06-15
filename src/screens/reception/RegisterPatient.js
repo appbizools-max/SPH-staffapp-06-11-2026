@@ -9,7 +9,7 @@ import {
   Calendar as CalendarIcon, MapPin, Search,
   ChevronDown, Bell, ChevronLeft, ArrowRight,
   ShieldCheck, CheckCircle2, Clock, Users,
-  Info, Coins, CreditCard, X
+  Info, Coins, CreditCard, X, ArrowRightLeft
 } from 'lucide-react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useAuth } from '../../context/AuthContext';
@@ -91,28 +91,107 @@ const DOCTOR_SCHEDULES = {
   }
 };
 
+const getCanonicalBranchName = (name) => {
+  if (!name) return '';
+  const normalized = name.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (normalized.includes('kphb')) return 'KPHB Branch';
+  if (normalized.includes('madhapur')) return 'Madhapur Branch';
+  if (normalized.includes('chandnagar') || normalized.includes('chandanagar') || normalized.includes('chanda nagar')) return 'Chandanagar Branch';
+  if (normalized.includes('kukatpally')) return 'Kukatpally Branch';
+  if (normalized.includes('dilsukhnagar') || normalized.includes('dilshuknagar') || normalized.includes('dsnr')) return 'Dilshuknagar Branch';
+  if (normalized.includes('nallagandla')) return 'Nallagandla Branch';
+  return name.replace(/\b[a-z]/g, (char) => char.toUpperCase()).replace(/\s+/g, ' ').trim();
+};
+
+const normalizeBranchName = (name) => {
+  if (!name) return '';
+  return name.toLowerCase().replace(/\s*branch\s*/i, '').replace(/[^a-z0-9]/g, '').trim();
+};
+
+const isSlotBlockedByNoShow = (slotTimeStr, dateString, noShows) => {
+  if (!noShows || noShows.length === 0) return false;
+  
+  const parseTimeToMinutes = (timeStr) => {
+    const match = timeStr.match(/(\d+):(\d+)\s*(AM|PM)/i);
+    if (!match) return 0;
+    let hours = parseInt(match[1], 10);
+    const minutes = parseInt(match[2], 10);
+    const ampm = match[3].toUpperCase();
+    if (ampm === 'PM' && hours < 12) hours += 12;
+    if (ampm === 'AM' && hours === 12) hours = 0;
+    return hours * 60 + minutes;
+  };
+  
+  const slotMin = parseTimeToMinutes(slotTimeStr);
+  
+  for (const ns of noShows) {
+    if (ns.type === 'date_range') {
+      if (dateString < ns.startDate || dateString > ns.endDate) {
+        continue;
+      }
+    } else {
+      if (ns.date !== dateString) {
+        continue;
+      }
+    }
+    
+    if (ns.type === 'session') {
+      if (ns.session === 'all') {
+        return true;
+      }
+      if (ns.session === 'morning') {
+        if (slotMin < 840) return true; // before 2:00 PM
+      }
+      if (ns.session === 'evening') {
+        if (slotMin >= 840) return true; // after 2:00 PM
+      }
+    } else if (ns.type === 'time_range') {
+      const parse24hToMinutes = (tStr) => {
+        if (!tStr) return 0;
+        const parts = tStr.split(':');
+        if (parts.length < 2) return 0;
+        return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+      };
+      const nsStart = parse24hToMinutes(ns.startTime);
+      const nsEnd = parse24hToMinutes(ns.endTime);
+      if (slotMin >= nsStart && slotMin < nsEnd) {
+        return true;
+      }
+    } else {
+      // type === 'date'
+      return true;
+    }
+  }
+  return false;
+};
+
 const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   const { userData } = useAuth();
 
   // Form State
   const initialPatientData = {
-    fullName: userData?.fullName || '',
+    fullName: '',
     patientName: '',
     regID: 'RK/Dilshuknagar/0001',
-    phone: userData?.phone || '',
-    email: userData?.email || '',
+    phone: '',
+    email: '',
     source: '',
     modeOfConsultation: 'In-Clinic',
     subject: '',
     date: new Date(),
     branch: null,
     doctor: null,
-    timeSlot: null
+    timeSlot: null,
+    patientId: null
   };
   const [patientData, setPatientData] = useState(initialPatientData);
 
   const resetForm = () => {
-    setPatientData(initialPatientData);
+    const branchVal = (userData && userData.role === 'receptionist') ? (userData.branchName || userData.branchId) : null;
+    setPatientData({
+      ...initialPatientData,
+      branch: branchVal ? { id: branchVal, name: getCanonicalBranchName(branchVal) } : null
+    });
     setSearchDoctor('');
     setAvailableSlots([]);
     setGlobalSearchText('');
@@ -133,7 +212,9 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   // Direct walk-in checkout states
   const [checkoutModalVisible, setCheckoutModalVisible] = useState(false);
   const [checkoutAmount, setCheckoutAmount] = useState('600');
-  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState('cash'); // 'cash' | 'upi' | 'card'
+  const [checkoutPaymentMethod, setCheckoutPaymentMethod] = useState('cash'); // 'cash' | 'upi' | 'card' | 'split' | 'phone_link'
+  const [splitAmountCash, setSplitAmountCash] = useState('');
+  const [splitAmountUpi, setSplitAmountUpi] = useState('');
   const [createdAppointmentId, setCreatedAppointmentId] = useState(null);
   const [createdPatientId, setCreatedPatientId] = useState(null);
   const [paymentSuccessData, setPaymentSuccessData] = useState(null);
@@ -236,47 +317,82 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
 
   const handleSearchPatient = async (text) => {
     setGlobalSearchText(text);
-    if (!text || text.trim().length < 3) {
+    if (!text || text.trim().length < 1) {
       setGlobalSearchResults([]);
       return;
     }
     setIsSearchingGlobal(true);
     try {
       const results = [];
-      
-      if (/^\d+$/.test(text)) {
-        const q1 = query(collection(db, 'patients'), where('phone', '>=', text), where('phone', '<=', text + '\uf8ff'), limit(10));
-        const snap1 = await getDocs(q1);
-        snap1.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
+      const queryText = text.trim();
+      const textLower = queryText.toLowerCase();
+      const textUpper = queryText.toUpperCase();
+      const textCapitalized = queryText.charAt(0).toUpperCase() + queryText.slice(1).toLowerCase();
+
+      const promises = [];
+
+      // 1. Phone number search
+      if (/^\d+$/.test(queryText)) {
+        const qPhone = query(
+          collection(db, 'patients'),
+          where('phone', '>=', queryText),
+          where('phone', '<=', queryText + '\uf8ff'),
+          limit(10)
+        );
+        promises.push(getDocs(qPhone));
       } else {
-        const textLower = text.toLowerCase();
-        const textUpper = text.charAt(0).toUpperCase() + text.slice(1).toLowerCase();
-        const textAllUpper = text.toUpperCase();
-        
-        const q1 = query(collection(db, 'patients'), where('fullName', '>=', textUpper), where('fullName', '<=', textUpper + '\uf8ff'), limit(10));
-        const snap1 = await getDocs(q1);
-        snap1.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
-        
-        if (results.length === 0) {
-          const q2 = query(collection(db, 'patients'), where('fullName', '>=', textLower), where('fullName', '<=', textLower + '\uf8ff'), limit(5));
-          const snap2 = await getDocs(q2);
-          snap2.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
-        }
-        if (results.length === 0) {
-          const q3 = query(collection(db, 'patients'), where('fullName', '>=', textAllUpper), where('fullName', '<=', textAllUpper + '\uf8ff'), limit(5));
-          const snap3 = await getDocs(q3);
-          snap3.forEach(doc => results.push({ id: doc.id, ...doc.data() }));
-        }
+        // 2. Full Name search (various case variations)
+        const qNameCap = query(
+          collection(db, 'patients'),
+          where('fullName', '>=', textCapitalized),
+          where('fullName', '<=', textCapitalized + '\uf8ff'),
+          limit(10)
+        );
+        promises.push(getDocs(qNameCap));
+
+        const qNameLower = query(
+          collection(db, 'patients'),
+          where('fullName', '>=', textLower),
+          where('fullName', '<=', textLower + '\uf8ff'),
+          limit(5)
+        );
+        promises.push(getDocs(qNameLower));
+
+        const qNameUpper = query(
+          collection(db, 'patients'),
+          where('fullName', '>=', textUpper),
+          where('fullName', '<=', textUpper + '\uf8ff'),
+          limit(5)
+        );
+        promises.push(getDocs(qNameUpper));
       }
-      
+
+      // 3. Registration ID search
+      const qReg = query(
+        collection(db, 'patients'),
+        where('registrationId', '>=', textUpper),
+        where('registrationId', '<=', textUpper + '\uf8ff'),
+        limit(10)
+      );
+      promises.push(getDocs(qReg));
+
+      const snaps = await Promise.all(promises);
+      snaps.forEach((snap) => {
+        snap.forEach((doc) => {
+          results.push({ id: doc.id, ...doc.data() });
+        });
+      });
+
+      // Deduplicate results by document ID
       const uniqueResults = [];
-      const phones = new Set();
-      results.forEach(r => {
-        if (!phones.has(r.phone)) {
-          phones.add(r.phone);
+      const seenIds = new Set();
+      results.forEach((r) => {
+        if (!seenIds.has(r.id)) {
+          seenIds.add(r.id);
           uniqueResults.push(r);
         }
       });
+
       setGlobalSearchResults(uniqueResults);
     } catch (e) {
       console.log('Search error', e);
@@ -353,17 +469,25 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   // 1. Initial Doctor Setup from Navigation Param
   useEffect(() => {
     const routeDoctorId = route?.params?.doctorId;
-    if (routeDoctorId && DOCTOR_SCHEDULES[routeDoctorId]) {
-      const doc = DOCTOR_SCHEDULES[routeDoctorId];
-      const branchVal = userData?.role === 'receptionist' ? (userData.branchName || userData.branchId) : null;
-      setPatientData(prev => ({
-        ...prev,
-        doctor: doc,
-        branch: branchVal ? { id: branchVal, name: branchVal } : null,
-        timeSlot: null
-      }));
+    if (routeDoctorId) {
+      let docObj = null;
+      if (DOCTOR_SCHEDULES[routeDoctorId]) {
+        docObj = DOCTOR_SCHEDULES[routeDoctorId];
+      } else {
+        docObj = doctors.find(d => d.id === routeDoctorId);
+      }
+
+      if (docObj) {
+        const branchVal = userData?.role === 'receptionist' ? (userData.branchName || userData.branchId) : null;
+        setPatientData(prev => ({
+          ...prev,
+          doctor: docObj,
+          branch: branchVal ? { id: branchVal, name: getCanonicalBranchName(branchVal) } : null,
+          timeSlot: null
+        }));
+      }
     }
-  }, [route?.params?.doctorId, userData]);
+  }, [route?.params?.doctorId, userData, doctors]);
 
   // Pre-populate branch for receptionist when userData loads
   useEffect(() => {
@@ -372,7 +496,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       if (branchVal) {
         setPatientData(prev => ({
           ...prev,
-          branch: { id: branchVal, name: branchVal }
+          branch: { id: branchVal, name: getCanonicalBranchName(branchVal) }
         }));
       }
     }
@@ -387,6 +511,19 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
     }
   }, [patientData.doctor, patientData.branch, patientData.date]);
 
+  // Resolve template doctor ID to real Firestore document ID when doctors load
+  useEffect(() => {
+    if (patientData.doctor && doctors.length > 0) {
+      const dbDoc = doctors.find(d => d.name.toLowerCase() === patientData.doctor.name.toLowerCase());
+      if (dbDoc && dbDoc.id !== patientData.doctor.id) {
+        setPatientData(prev => ({
+          ...prev,
+          doctor: dbDoc
+        }));
+      }
+    }
+  }, [doctors, patientData.doctor]);
+
   // 3. Dynamic Registration ID Setup
   useEffect(() => {
     if (patientData.branch) {
@@ -400,6 +537,30 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       setCheckoutAmount(String(patientData.doctor.consultationFee || 600));
     }
   }, [patientData.doctor]);
+
+  const getFirstAvailableDate = (doctor, branchName, fallbackDate) => {
+    if (!doctor || !branchName) return fallbackDate || new Date();
+    const start = new Date();
+    for (let i = 0; i < 30; i++) {
+      const d = new Date(start.getTime() + i * 24 * 60 * 60 * 1000);
+      const slots = generateSlotsForSelected(doctor, branchName, d);
+      if (slots.length > 0) {
+        return d;
+      }
+    }
+    return fallbackDate || start;
+  };
+
+  // Adjust date to first available day when doctor or branch changes
+  useEffect(() => {
+    if (patientData.doctor && patientData.branch) {
+      const slots = generateSlotsForSelected(patientData.doctor, patientData.branch.name, patientData.date);
+      if (slots.length === 0) {
+        const nextAvail = getFirstAvailableDate(patientData.doctor, patientData.branch.name, patientData.date);
+        setPatientData(prev => ({ ...prev, date: nextAvail, timeSlot: null }));
+      }
+    }
+  }, [patientData.doctor, patientData.branch]);
   const generateSlotsForSelected = (doctor, branchName, date) => {
     if (!doctor || !branchName || !date) return [];
 
@@ -410,7 +571,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
     // Find matching schedule timing object supporting both schemas
     const dayTimings = [];
     (docSched.timings || []).forEach(t => {
-      if (t.branch.toUpperCase() !== branchName.toUpperCase()) return;
+      if (normalizeBranchName(t.branch) !== normalizeBranchName(branchName)) return;
       if (t.daySchedule) {
         const ivs = t.daySchedule[day] || t.daySchedule[String(day)] || [];
         if (ivs.length > 0) {
@@ -467,7 +628,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
     // Find other branches where the doctor is available on this day
     const availableOtherBranches = [];
     docSched.timings.forEach(t => {
-      if (t.branch.toUpperCase() === selectedBranchName.toUpperCase()) return;
+      if (normalizeBranchName(t.branch) === normalizeBranchName(selectedBranchName)) return;
       if (t.daySchedule) {
         const ivs = t.daySchedule[day] || t.daySchedule[String(day)] || [];
         if (ivs.length > 0) {
@@ -556,6 +717,22 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         counts[b.timeSlot] = (counts[b.timeSlot] || 0) + 1;
       });
 
+      // Fetch Doctor No Shows and filter by branch in memory
+      const qNoShows = query(
+        collection(db, 'doctor_no_shows'),
+        where('doctorId', '==', patientData.doctor.id)
+      );
+      const snapNoShows = await getDocs(qNoShows);
+      const activeNoShows = [];
+      const normFormBranch = (patientData.branch.name || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+      snapNoShows.forEach(docSnap => {
+        const ns = docSnap.data();
+        const nsBranch = (ns.branchName || ns.branchId || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+        if (nsBranch === normFormBranch) {
+          activeNoShows.push(ns);
+        }
+      });
+
       const today = new Date();
       const isSelectedDateToday =
         patientData.date.getDate() === today.getDate() &&
@@ -580,11 +757,13 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         const booked = counts[time] || 0;
         const sessionsLeft = 3 - booked;
         const isPastSlot = isSelectedDateToday && parseTimeToMinutes(time) <= currentMinutes;
+        const isNoShowBlocked = isSlotBlockedByNoShow(time, dateString, activeNoShows);
         return {
           time,
           bookedCount: booked,
           sessionsLeft: sessionsLeft > 0 ? sessionsLeft : 0,
-          isAvailable: booked < 3 && !isPastSlot
+          isAvailable: booked < 3 && !isPastSlot && !isNoShowBlocked,
+          isBlockedByNoShow: isNoShowBlocked
         };
       });
 
@@ -634,6 +813,29 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       const month = String(patientData.date.getMonth() + 1).padStart(2, '0');
       const day = String(patientData.date.getDate()).padStart(2, '0');
       const dateString = `${year}-${month}-${day}`;
+      const dateSlash = `${day}/${month}/${year}`;
+
+      // Check if slot falls in a Doctor No Show block
+      const qNoShows = query(
+        collection(db, 'doctor_no_shows'),
+        where('doctorId', '==', patientData.doctor.id)
+      );
+      const snapNoShows = await getDocs(qNoShows);
+      const activeNoShows = [];
+      const normFormBranch = (patientData.branch.name || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+      snapNoShows.forEach(docSnap => {
+        const ns = docSnap.data();
+        const nsBranch = (ns.branchName || ns.branchId || '').toLowerCase().replace(/\s*branch\s*/i, '').trim();
+        if (nsBranch === normFormBranch) {
+          activeNoShows.push(ns);
+        }
+      });
+
+      if (isSlotBlockedByNoShow(patientData.timeSlot, dateString, activeNoShows)) {
+        Alert.alert('Cannot Book', `Dr. ${patientData.doctor.name} is marked as NO SHOW (unavailable) for this time period.`);
+        setLoading(false);
+        return;
+      }
 
       if (bookingMode === 'reschedule' && selectedAppointment) {
         // Update existing appointment
@@ -655,7 +857,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
           try {
             const pRef = doc(db, 'patients', selectedAppointment.patientId);
             await updateDoc(pRef, {
-              appointmentDate: patientData.date.toLocaleDateString('en-GB'),
+              appointmentDate: dateSlash,
               appointmentTime: patientData.timeSlot,
               doctor: patientData.doctor.name,
               branchId: patientData.branch.id,
@@ -673,14 +875,12 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         setLoading(false);
         return;
       }
-
       // Calculate queueOrder by querying existing walk-ins and online appointments for this doctor, branch, and date
       let nextQueueOrder = 1;
       try {
-        const enGbDateStr = patientData.date.toLocaleDateString('en-GB');
         const qPatients = query(
           collection(db, 'patients'),
-          where('appointmentDate', '==', enGbDateStr),
+          where('appointmentDate', '==', dateSlash),
           where('branchId', '==', patientData.branch.id),
           where('doctor', '==', patientData.doctor.name)
         );
@@ -702,7 +902,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       }
 
       const branchForId = patientData.branch.name || patientData.branch.id || 'KPHB';
-      const regId = await generateRegistrationId(branchForId);
+      const regId = patientData.patientId && patientData.regID ? patientData.regID : await generateRegistrationId(branchForId);
 
       const appointmentData = {
         patientId: auth.currentUser?.uid || 'WALKIN_USER',
@@ -742,7 +942,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         modeOfConsultation: patientData.modeOfConsultation || 'In-Clinic',
         complaint: patientData.subject,
         doctor: patientData.doctor.name,
-        appointmentDate: patientData.date.toLocaleDateString('en-GB'),
+        appointmentDate: dateSlash,
         appointmentTime: patientData.timeSlot,
         patientPhoto: '',
         branchId: patientData.branch.id,
@@ -761,6 +961,11 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
 
       // 2. Register in appointments collection
       const apptDoc = await addDoc(collection(db, 'appointments'), appointmentData);
+
+      // 3. Link appointmentId back to patients document
+      await updateDoc(doc(db, 'patients', patientDoc.id), {
+        appointmentId: apptDoc.id
+      });
 
       setCreatedPatientId(patientDoc.id);
       setCreatedAppointmentId(apptDoc.id);
@@ -792,9 +997,12 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
       }
 
       Alert.alert('Success', 'Appointment booked successfully!');
-      // Instead of opening payment right away, ask if they want to pay now or later (or just show the checkout modal)
-      // Since it's a walk-in, the receptionist is booking it. Let's open the payment modal.
-      setCheckoutModalVisible(true);
+      resetForm();
+      if (setActiveTab) {
+        setActiveTab('Dashboard');
+      } else {
+        navigation.goBack();
+      }
     } catch (error) {
       Alert.alert('Error', 'Failed to book appointment.');
     } finally {
@@ -833,21 +1041,35 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
     setLoading(true);
     try {
       const amount = Number(checkoutAmount);
+      const day = String(patientData.date.getDate()).padStart(2, '0');
+      const month = String(patientData.date.getMonth() + 1).padStart(2, '0');
+      const year = patientData.date.getFullYear();
+      const dateSlash = `${day}/${month}/${year}`;
       // ⚠️ NO reward points for walk-in reception bookings
       // Reward points are ONLY earned when patients pay via the Patient App
 
       // 1. Update appointment document
-      const apptRef = doc(db, 'appointments', createdAppointmentId);
-      await updateDoc(apptRef, {
+      const updateDataAppt = {
         paymentStatus: 'paid',
         amountPaid: amount,
         paymentMethod: checkoutPaymentMethod,
         paymentCollectedAt: serverTimestamp(),
         paymentId: razorpayPaymentId || 'WALKIN_' + checkoutPaymentMethod.toUpperCase()
-      });
+      };
+      
+      if (checkoutPaymentMethod === 'split') {
+        updateDataAppt.paymentSplitDetails = {
+          cash: Number(splitAmountCash) || 0,
+          upi: Number(splitAmountUpi) || 0
+        };
+      }
+      
+      const apptRef = doc(db, 'appointments', createdAppointmentId);
+      await updateDoc(apptRef, updateDataAppt);
 
       // 2. Update patient document
       const patientRef = doc(db, 'patients', createdPatientId);
+      await updateDoc(patientRef, updateDataAppt);
       await updateDoc(patientRef, {
         paymentStatus: 'paid',
         paymentAmount: amount,
@@ -884,7 +1106,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
         paymentAmount: amount,
         paymentMethod: checkoutPaymentMethod,
         paymentCollectedAt: serverTimestamp(),
-        appointmentDate: patientData.date.toLocaleDateString('en-GB'),
+        appointmentDate: dateSlash,
         appointmentTime: patientData.timeSlot || '',
         followUpDate: '',
         followUpInterval: '',
@@ -962,17 +1184,14 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
   );
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <View style={styles.header}>
           <TouchableOpacity onPress={() => setActiveTab ? setActiveTab('Dashboard') : navigation.goBack()} style={styles.iconBtn}>
             <ChevronLeft size={24} color="#1e293b" />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Book Appointment</Text>
-          <TouchableOpacity style={styles.iconBtn}>
-            <Bell size={24} color="#1e293b" />
-            <Badge size={16} style={styles.badge}>2</Badge>
-          </TouchableOpacity>
+          <View style={{ width: 40 }} />
         </View>
 
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -991,9 +1210,9 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
             <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, height: 48 }}>
               <Search size={20} color="#94a3b8" />
               <RNTextInput
-                style={{ flex: 1, marginLeft: 12, fontSize: 15, color: '#1e293b' }}
-                placeholder="Search global patients by name or phone..."
-                placeholderTextColor="#94a3b8"
+                style={{ flex: 1, marginLeft: 12, fontSize: 15, color: '#000000' }}
+                placeholder="Search global patients by name, phone, or reg ID..."
+                placeholderTextColor="#000000"
                 value={globalSearchText}
                 onChangeText={handleSearchPatient}
               />
@@ -1021,6 +1240,8 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                         phone: patient.phone || '',
                         email: patient.email || '',
                         source: patient.source || 'Walk-in',
+                        regID: patient.registrationId || patient.regId || prev.regID,
+                        patientId: patient.id || null
                       }));
                       setGlobalSearchText('');
                       setGlobalSearchResults([]);
@@ -1029,7 +1250,9 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                     <Avatar.Text size={36} label={(patient.fullName || 'P').substring(0,2).toUpperCase()} style={{ backgroundColor: '#e0f2fe' }} labelStyle={{ color: '#0ea5e9', fontSize: 12, fontWeight: 'bold' }} />
                     <View style={{ marginLeft: 12, flex: 1 }}>
                       <Text style={{ fontWeight: '600', color: '#1e293b', fontSize: 14 }}>{patient.fullName}</Text>
-                      <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>{patient.phone} • {patient.branchName || 'Unknown Branch'}</Text>
+                      <Text style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>
+                        {patient.registrationId || patient.regId || 'N/A'} • {patient.phone} • {patient.branchName || 'Unknown Branch'}
+                      </Text>
                     </View>
                   </TouchableOpacity>
                 ))}
@@ -1094,19 +1317,19 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
             <View style={styles.inputRow}>
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Patient Name</Text>
-                <TextInput textColor="#000000" placeholder="Enter patient's name" value={patientData.patientName} onChangeText={(text) => setPatientData({ ...patientData, patientName: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <User size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholderTextColor="#000000" placeholder="Enter patient's name" value={patientData.patientName} onChangeText={(text) => setPatientData({ ...patientData, patientName: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <User size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
             </View>
 
             <View style={[styles.inputRow, { marginTop: 16 }]}>
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Phone (+91)</Text>
-                <TextInput textColor="#000000" placeholder="Phone" value={patientData.phone} onChangeText={(text) => setPatientData({ ...patientData, phone: text })} mode="outlined" keyboardType="phone-pad" style={styles.input} left={<TextInput.Icon icon={() => <Phone size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholderTextColor="#000000" placeholder="Phone" value={patientData.phone} onChangeText={(text) => setPatientData({ ...patientData, phone: text })} mode="outlined" keyboardType="phone-pad" style={styles.input} left={<TextInput.Icon icon={() => <Phone size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
               <View style={styles.spacer} />
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Email Address</Text>
-                <TextInput textColor="#000000" placeholder="Email" value={patientData.email} onChangeText={(text) => setPatientData({ ...patientData, email: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <Mail size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholderTextColor="#000000" placeholder="Email" value={patientData.email} onChangeText={(text) => setPatientData({ ...patientData, email: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <Mail size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
             </View>
 
@@ -1187,7 +1410,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
             <View style={styles.inputRow}>
               <View style={styles.flex1}>
                 <Text style={styles.inputLabel}>Subject</Text>
-                <TextInput textColor="#000000" placeholder="Enter subject" value={patientData.subject} onChangeText={(text) => setPatientData({ ...patientData, subject: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <BookOpen size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
+                <TextInput textColor="#000000" placeholderTextColor="#000000" placeholder="Enter subject" value={patientData.subject} onChangeText={(text) => setPatientData({ ...patientData, subject: text })} mode="outlined" style={styles.input} left={<TextInput.Icon icon={() => <BookOpen size={16} color="#94a3b8" />} />} outlineColor="#e2e8f0" activeOutlineColor={COLORS.secondary} />
               </View>
               <View style={styles.spacer} />
               <View style={styles.flex1}>
@@ -1195,7 +1418,32 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                 <TouchableOpacity style={styles.dropdown} onPress={() => setShowDatePicker(true)}>
                   <CalendarIcon size={16} color="#94a3b8" /><Text style={styles.dropdownText}>{patientData.date.toLocaleDateString()}</Text><CalendarIcon size={16} color="#94a3b8" />
                 </TouchableOpacity>
-                {showDatePicker && <DateTimePicker value={patientData.date} mode="date" display="default" minimumDate={new Date()} onValueChange={(event, selectedDate) => { setShowDatePicker(false); if (selectedDate) setPatientData({ ...patientData, date: selectedDate }); }} onDismiss={() => setShowDatePicker(false)} />}
+                {showDatePicker && (
+                  <DateTimePicker
+                    value={patientData.date}
+                    mode="date"
+                    display="default"
+                    minimumDate={new Date()}
+                    maximumDate={new Date(new Date().getTime() + 30 * 24 * 60 * 60 * 1000)}
+                    onChange={(event, selectedDate) => {
+                      setShowDatePicker(false);
+                      if (selectedDate) {
+                        if (patientData.doctor && patientData.branch) {
+                          const slots = generateSlotsForSelected(patientData.doctor, patientData.branch.name, selectedDate);
+                          if (slots.length === 0) {
+                            Alert.alert(
+                              'Doctor Unavailable',
+                              `Dr. ${patientData.doctor.name} is not scheduled to work at ${patientData.branch.name} on ${selectedDate.toLocaleDateString('en-US', { weekday: 'long' })}s.`
+                            );
+                            return;
+                          }
+                        }
+                        setPatientData({ ...patientData, date: selectedDate, timeSlot: null });
+                      }
+                    }}
+                    onDismiss={() => setShowDatePicker(false)}
+                  />
+                )}
               </View>
             </View>
 
@@ -1241,7 +1489,7 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                           setPatientData({
                             ...patientData,
                             doctor: doc,
-                            branch: branchVal ? { id: branchVal, name: branchVal } : null,
+                            branch: branchVal ? { id: branchVal, name: getCanonicalBranchName(branchVal) } : null,
                             timeSlot: null
                           });
                           toggleMenu('doctor');
@@ -1350,6 +1598,8 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                         ]}>
                           {`${slot.sessionsLeft} left`}
                         </Text>
+                      ) : slot.isBlockedByNoShow ? (
+                        <View style={[styles.fullBadge, { backgroundColor: '#fee2e2' }]}><Text style={[styles.fullText, { color: '#ef4444' }]}>No Show</Text></View>
                       ) : (
                         <View style={styles.fullBadge}><Text style={styles.fullText}>Full</Text></View>
                       )}
@@ -1400,31 +1650,117 @@ const RegisterPatient = ({ route, navigation, setActiveTab }) => {
                 />
 
                 <Text style={[styles.fieldLabel, { marginTop: 16 }]}>Select Payment Method</Text>
-                <View style={styles.methodRow}>
-                  <TouchableOpacity
-                    style={[styles.methodButton, checkoutPaymentMethod === 'cash' && styles.methodButtonActive]}
-                    onPress={() => setCheckoutPaymentMethod('cash')}
-                  >
-                    <Coins size={18} color={checkoutPaymentMethod === 'cash' ? '#ffffff' : '#64748b'} />
-                    <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'cash' && styles.methodButtonTextActive]}>  Cash</Text>
-                  </TouchableOpacity>
+                
+                {(() => {
+                  const isFromApp = patientData.source === 'UserApp' || patientData.source === 'Online' || patientData.source === 'Patient App';
+                  if (isFromApp) {
+                    return (
+                      <View style={styles.methodRow}>
+                        <TouchableOpacity
+                          style={[styles.methodButton, checkoutPaymentMethod === 'phone_link' && styles.methodButtonActive]}
+                          onPress={() => setCheckoutPaymentMethod('phone_link')}
+                        >
+                          <Phone size={18} color={checkoutPaymentMethod === 'phone_link' ? '#ffffff' : '#64748b'} />
+                          <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'phone_link' && styles.methodButtonTextActive]}>  Razorpay</Text>
+                        </TouchableOpacity>
 
-                  <TouchableOpacity
-                    style={[styles.methodButton, checkoutPaymentMethod === 'upi' && styles.methodButtonActive]}
-                    onPress={() => setCheckoutPaymentMethod('upi')}
-                  >
-                    <Coins size={18} color={checkoutPaymentMethod === 'upi' ? '#ffffff' : '#64748b'} />
-                    <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'upi' && styles.methodButtonTextActive]}>  Razorpay</Text>
-                  </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.methodButton, checkoutPaymentMethod === 'cash' && styles.methodButtonActive]}
+                          onPress={() => setCheckoutPaymentMethod('cash')}
+                        >
+                          <Coins size={18} color={checkoutPaymentMethod === 'cash' ? '#ffffff' : '#64748b'} />
+                          <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'cash' && styles.methodButtonTextActive]}>  Cash</Text>
+                        </TouchableOpacity>
 
-                  <TouchableOpacity
-                    style={[styles.methodButton, checkoutPaymentMethod === 'card' && styles.methodButtonActive]}
-                    onPress={() => setCheckoutPaymentMethod('card')}
-                  >
-                    <CreditCard size={18} color={checkoutPaymentMethod === 'card' ? '#ffffff' : '#64748b'} />
-                    <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'card' && styles.methodButtonTextActive]}>  Card</Text>
-                  </TouchableOpacity>
-                </View>
+                        <TouchableOpacity
+                          style={[styles.methodButton, checkoutPaymentMethod === 'split' && styles.methodButtonActive]}
+                          onPress={() => setCheckoutPaymentMethod('split')}
+                        >
+                          <ArrowRightLeft size={18} color={checkoutPaymentMethod === 'split' ? '#ffffff' : '#64748b'} />
+                          <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'split' && styles.methodButtonTextActive]}>  Split</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  } else {
+                    return (
+                      <View style={styles.methodRow}>
+                        <TouchableOpacity
+                          style={[styles.methodButton, checkoutPaymentMethod === 'upi' && styles.methodButtonActive]}
+                          onPress={() => setCheckoutPaymentMethod('upi')}
+                        >
+                          <Coins size={18} color={checkoutPaymentMethod === 'upi' ? '#ffffff' : '#64748b'} />
+                          <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'upi' && styles.methodButtonTextActive]}>  UPI</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[styles.methodButton, checkoutPaymentMethod === 'cash' && styles.methodButtonActive]}
+                          onPress={() => setCheckoutPaymentMethod('cash')}
+                        >
+                          <Coins size={18} color={checkoutPaymentMethod === 'cash' ? '#ffffff' : '#64748b'} />
+                          <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'cash' && styles.methodButtonTextActive]}>  Cash</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={[styles.methodButton, checkoutPaymentMethod === 'split' && styles.methodButtonActive]}
+                          onPress={() => setCheckoutPaymentMethod('split')}
+                        >
+                          <ArrowRightLeft size={18} color={checkoutPaymentMethod === 'split' ? '#ffffff' : '#64748b'} />
+                          <Text style={[styles.methodButtonText, checkoutPaymentMethod === 'split' && styles.methodButtonTextActive]}>  Split</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  }
+                })()}
+
+                {checkoutPaymentMethod === 'phone_link' && (
+                  <View style={{ alignItems: 'center', marginVertical: 12, backgroundColor: '#f0fdf4', borderRadius: 16, padding: 20, borderStyle: 'dashed', borderWidth: 1.5, borderColor: '#86efac', justifyContent: 'center' }}>
+                    <Text style={{ fontSize: 13, color: '#166534', textAlign: 'center', fontWeight: '700', marginBottom: 12 }}>
+                      Send Payment Link via SMS/WhatsApp
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#15803d', textAlign: 'center', marginBottom: 20 }}>
+                      The patient will receive a link on their phone to complete the payment securely.
+                    </Text>
+                  </View>
+                )}
+
+                {checkoutPaymentMethod === 'split' && (
+                  <View style={{ flexDirection: 'row', gap: 12, marginTop: 12, marginBottom: 12 }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 11, color: '#64748b', fontWeight: '600', marginBottom: 6 }}>Cash Amount (₹)</Text>
+                      <RNTextInput
+                        style={[styles.numericInput, { height: 40, fontSize: 14, marginBottom: 0 }]}
+                        value={splitAmountCash}
+                        onChangeText={(text) => {
+                          setSplitAmountCash(text);
+                          const total = Number(checkoutAmount) || 0;
+                          const cash = Number(text) || 0;
+                          if (cash <= total) {
+                            setSplitAmountUpi(String(total - cash));
+                          }
+                        }}
+                        keyboardType="numeric"
+                        placeholder="0"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 11, color: '#64748b', fontWeight: '600', marginBottom: 6 }}>UPI Amount (₹)</Text>
+                      <RNTextInput
+                        style={[styles.numericInput, { height: 40, fontSize: 14, marginBottom: 0 }]}
+                        value={splitAmountUpi}
+                        onChangeText={(text) => {
+                          setSplitAmountUpi(text);
+                          const total = Number(checkoutAmount) || 0;
+                          const upi = Number(text) || 0;
+                          if (upi <= total) {
+                            setSplitAmountCash(String(total - upi));
+                          }
+                        }}
+                        keyboardType="numeric"
+                        placeholder="0"
+                      />
+                    </View>
+                  </View>
+                )}
 
                 {checkoutPaymentMethod === 'upi' && (
                   <View style={{ alignItems: 'center', marginVertical: 12, backgroundColor: '#f8fafc', borderRadius: 16, padding: 20, borderStyle: 'dashed', borderWidth: 1.5, borderColor: '#cbd5e1', justifyContent: 'center' }}>

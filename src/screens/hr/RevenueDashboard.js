@@ -72,6 +72,11 @@ const RevenueDashboard = ({ navigation }) => {
   const [loading, setLoading] = useState(true);
   const [patients, setPatients] = useState([]);
   const [branches, setBranches] = useState([]);
+  const [medicineForms, setMedicineForms] = useState([]);
+
+  // Collapsible breakdown states
+  const [branchBreakdownExpanded, setBranchBreakdownExpanded] = useState(false);
+  const [doctorBreakdownExpanded, setDoctorBreakdownExpanded] = useState(false);
 
   // Filter States
   const [revenueSearch, setRevenueSearch] = useState('');
@@ -114,9 +119,22 @@ const RevenueDashboard = ({ navigation }) => {
       setLoading(false);
     });
 
+    // 3. Fetch medicine forms
+    const qMedicineForms = query(collection(db, 'medicine_forms'));
+    const unsubMedicineForms = onSnapshot(qMedicineForms, (snap) => {
+      const list = [];
+      snap.forEach(doc => {
+        list.push({ id: doc.id, ...doc.data() });
+      });
+      setMedicineForms(list);
+    }, (err) => {
+      console.error("Error fetching medicine forms: ", err);
+    });
+
     return () => {
       unsubBranches();
       unsubPatients();
+      unsubMedicineForms();
     };
   }, []);
 
@@ -229,6 +247,120 @@ const RevenueDashboard = ({ navigation }) => {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 4);
   }, [paidPatients]);
+
+  const filteredMedicineForms = useMemo(() => {
+    return medicineForms.filter(form => {
+      // 1. Search term match (Patient Name or Phone)
+      const matchesSearch = !revenueSearch.trim() ||
+        (form.patientName && form.patientName.toLowerCase().includes(revenueSearch.toLowerCase())) ||
+        (form.phone && form.phone.includes(revenueSearch.trim()));
+
+      // 2. Branch match
+      const selectedBranchName = branches.find(b => b.id === revenueBranchId)?.name;
+      const matchesBranch = revenueBranchId === 'all' ||
+        form.branchId === revenueBranchId ||
+        (form.branchName && form.branchName === selectedBranchName);
+
+      // 3. Date / Month match
+      let matchesDateRange = true;
+      let rawDateStr = form.createdAt || form.formDate;
+
+      if (rawDateStr) {
+        let d = null;
+        if (rawDateStr?.toDate) {
+          d = rawDateStr.toDate();
+        } else if (typeof rawDateStr === 'string') {
+          if (rawDateStr.includes('/')) {
+            d = parseGBDateToDateObj(rawDateStr);
+          } else if (rawDateStr.includes('-') && rawDateStr.split('-')[0].length === 4 && rawDateStr.length <= 10) {
+            d = parseHTMLDateToDateObj(rawDateStr);
+          } else {
+            d = new Date(rawDateStr);
+          }
+        } else {
+          d = new Date(rawDateStr);
+        }
+
+        if (d && !isNaN(d.getTime())) {
+          if (revenueDate) {
+            const filterDate = parseHTMLDateToDateObj(revenueDate);
+            if (filterDate) {
+              d.setHours(0, 0, 0, 0);
+              filterDate.setHours(0, 0, 0, 0);
+              if (d.getTime() !== filterDate.getTime()) matchesDateRange = false;
+            }
+          } else if (revenueYear !== 'all') {
+            if (d.getFullYear() !== parseInt(revenueYear, 10)) {
+              matchesDateRange = false;
+            } else if (revenueMonth !== 'all') {
+              if (d.getMonth() + 1 !== parseInt(revenueMonth, 10)) {
+                matchesDateRange = false;
+              }
+            }
+          }
+        } else {
+          if (revenueDate || revenueYear !== 'all') matchesDateRange = false;
+        }
+      } else {
+        if (revenueDate || revenueYear !== 'all') matchesDateRange = false;
+      }
+
+      return matchesSearch && matchesBranch && matchesDateRange;
+    });
+  }, [medicineForms, branches, revenueSearch, revenueBranchId, revenueDate, revenueYear, revenueMonth]);
+
+  const subscriptionStats = useMemo(() => {
+    const totalRev = filteredMedicineForms.reduce((sum, f) => sum + (Number(f.amountPaid) || 0), 0);
+    const totalMonths = filteredMedicineForms.reduce((sum, f) => sum + (Number(f.duration) || 0), 0);
+    const avg = totalMonths > 0 ? (totalRev / totalMonths) : 0;
+    return { totalRev, totalMonths, avg };
+  }, [filteredMedicineForms]);
+
+  const branchWiseAvgRevenue = useMemo(() => {
+    const branchStats = {};
+    filteredMedicineForms.forEach(f => {
+      const bId = f.branchId || 'unknown';
+      const bName = f.branchName || 'Unknown Branch';
+      if (!branchStats[bId]) {
+        branchStats[bId] = { branchName: bName, revenue: 0, months: 0 };
+      }
+      branchStats[bId].revenue += (Number(f.amountPaid) || 0);
+      branchStats[bId].months += (Number(f.duration) || 0);
+    });
+
+    return Object.entries(branchStats).map(([branchId, stats]) => {
+      const avg = stats.months > 0 ? (stats.revenue / stats.months) : 0;
+      return {
+        branchId,
+        branchName: stats.branchName,
+        revenue: stats.revenue,
+        months: stats.months,
+        avg
+      };
+    }).sort((a, b) => b.revenue - a.revenue);
+  }, [filteredMedicineForms]);
+
+  const doctorWiseAvgRevenue = useMemo(() => {
+    const docStats = {};
+    filteredMedicineForms.forEach(f => {
+      const docName = f.doctorName || 'Unknown Doctor';
+      if (!docStats[docName]) {
+        docStats[docName] = { revenue: 0, months: 0 };
+      }
+      docStats[docName].revenue += (Number(f.amountPaid) || 0);
+      docStats[docName].months += (Number(f.duration) || 0);
+    });
+
+    return Object.entries(docStats).map(([doctorName, stats]) => {
+      const avg = stats.months > 0 ? (stats.revenue / stats.months) : 0;
+      return {
+        doctorName,
+        revenue: stats.revenue,
+        months: stats.months,
+        avg
+      };
+    }).sort((a, b) => b.revenue - a.revenue);
+  }, [filteredMedicineForms]);
 
   // Modal selector items helper
   const getPickerItems = () => {
@@ -418,6 +550,108 @@ const RevenueDashboard = ({ navigation }) => {
                   </Surface>
                 </View>
 
+                {/* ── MEDICINE SUBSCRIPTION METRICS ─────────────────────── */}
+                <Text style={st.sectionTitle}>Medicine Subscription Metrics</Text>
+                <Surface style={[st.subscriptionMainCard, { borderLeftColor: COLORS.purple }]}>
+                  <View style={st.subMainHeader}>
+                    <Text style={st.subMainLabel}>Avg. Revenue / Medicine Month</Text>
+                    <Text style={[st.subMainVal, { color: COLORS.purple }]}>₹{Math.round(subscriptionStats.avg).toLocaleString('en-IN')}</Text>
+                    <Text style={st.subMainFormula}>Total Revenue ÷ Total Months</Text>
+                  </View>
+
+                  <View style={st.divider} />
+
+                  <View style={st.subStatsRow}>
+                    <View style={st.subStatItem}>
+                      <Text style={st.subStatLabel}>Total Revenue</Text>
+                      <Text style={st.subStatVal}>₹{subscriptionStats.totalRev.toLocaleString('en-IN')}</Text>
+                      <Text style={st.subStatSub}>{filteredMedicineForms.length} Forms</Text>
+                    </View>
+                    <View style={st.verticalDivider} />
+                    <View style={st.subStatItem}>
+                      <Text style={st.subStatLabel}>Total Months</Text>
+                      <Text style={st.subStatVal}>{subscriptionStats.totalMonths} M</Text>
+                    </View>
+                  </View>
+
+                  <View style={st.divider} />
+
+                  {/* Doctor-wise Breakdown Collapsible */}
+                  <TouchableOpacity
+                    style={st.collapsibleHeader}
+                    onPress={() => setDoctorBreakdownExpanded(!doctorBreakdownExpanded)}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={st.collapsibleTitle}>Doctor-wise Average Revenue</Text>
+                    <ChevronDown
+                      size={18}
+                      color={COLORS.muted}
+                      style={{ transform: [{ rotate: doctorBreakdownExpanded ? '180deg' : '0deg' }] }}
+                    />
+                  </TouchableOpacity>
+
+                  {doctorBreakdownExpanded && (
+                    <View style={st.expandedContent}>
+                      {doctorWiseAvgRevenue.length === 0 ? (
+                        <Text style={st.noDataText}>No data available</Text>
+                      ) : (
+                        doctorWiseAvgRevenue.map((doc, idx) => (
+                          <View key={doc.doctorName} style={[st.breakdownRow, idx > 0 && st.rowBorder]}>
+                            <View style={{ flex: 1.2 }}>
+                              <Text style={st.breakdownItemName} numberOfLines={1}>{doc.doctorName}</Text>
+                              <Text style={st.breakdownItemSub}>₹{doc.revenue.toLocaleString('en-IN')} | {doc.months} M</Text>
+                            </View>
+                            <View style={{ alignItems: 'flex-end', flex: 0.8 }}>
+                              <Text style={st.breakdownItemAvg}>₹{Math.round(doc.avg).toLocaleString('en-IN')}</Text>
+                              <Text style={st.breakdownItemLabel}>per month</Text>
+                            </View>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  )}
+
+                  {/* Branch-wise Breakdown Collapsible (Only shown if branch filter is 'all') */}
+                  {revenueBranchId === 'all' && (
+                    <>
+                      <View style={st.divider} />
+                      <TouchableOpacity
+                        style={st.collapsibleHeader}
+                        onPress={() => setBranchBreakdownExpanded(!branchBreakdownExpanded)}
+                        activeOpacity={0.7}
+                      >
+                        <Text style={st.collapsibleTitle}>Branch-wise Average Revenue</Text>
+                        <ChevronDown
+                          size={18}
+                          color={COLORS.muted}
+                          style={{ transform: [{ rotate: branchBreakdownExpanded ? '180deg' : '0deg' }] }}
+                        />
+                      </TouchableOpacity>
+
+                      {branchBreakdownExpanded && (
+                        <View style={st.expandedContent}>
+                          {branchWiseAvgRevenue.length === 0 ? (
+                            <Text style={st.noDataText}>No data available</Text>
+                          ) : (
+                            branchWiseAvgRevenue.map((br, idx) => (
+                              <View key={br.branchId} style={[st.breakdownRow, idx > 0 && st.rowBorder]}>
+                                <View style={{ flex: 1.2 }}>
+                                  <Text style={st.breakdownItemName} numberOfLines={1}>{br.branchName}</Text>
+                                  <Text style={st.breakdownItemSub}>₹{br.revenue.toLocaleString('en-IN')} | {br.months} M</Text>
+                                </View>
+                                <View style={{ alignItems: 'flex-end', flex: 0.8 }}>
+                                  <Text style={st.breakdownItemAvg}>₹{Math.round(br.avg).toLocaleString('en-IN')}</Text>
+                                  <Text style={st.breakdownItemLabel}>per month</Text>
+                                </View>
+                              </View>
+                            ))
+                          )}
+                        </View>
+                      )}
+                    </>
+                  )}
+                </Surface>
+
                 {/* ── FILTERS BAR ──────────────────────────────── */}
                 <Text style={st.sectionTitle}>Filter Records</Text>
                 
@@ -512,7 +746,7 @@ const RevenueDashboard = ({ navigation }) => {
                     value={revenueDate ? parseHTMLDateToDateObj(revenueDate) || new Date() : new Date()}
                     mode="date"
                     display="default"
-                    onChange={(event, selectedDate) => {
+                    onValueChange={(event, selectedDate) => {
                       setShowDatePicker(false);
                       if (selectedDate) {
                         const y = selectedDate.getFullYear();
@@ -765,7 +999,131 @@ const st = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#f8fafc'
   },
-  pickerItemText: { fontSize: 14, color: COLORS.text, fontWeight: '500' }
+  pickerItemText: { fontSize: 14, color: COLORS.text, fontWeight: '500' },
+
+  // Subscription metrics styles
+  subscriptionMainCard: {
+    width: SCREEN_W - 32,
+    padding: 16,
+    borderRadius: 16,
+    backgroundColor: COLORS.white,
+    elevation: 3,
+    marginBottom: 20,
+    borderLeftWidth: 4,
+  },
+  subMainHeader: {
+    alignItems: 'center',
+    paddingVertical: 4,
+  },
+  subMainLabel: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  subMainVal: {
+    fontSize: 24,
+    fontWeight: '900',
+    marginVertical: 4,
+  },
+  subMainFormula: {
+    fontSize: 10,
+    color: COLORS.muted,
+    fontStyle: 'italic',
+  },
+  divider: {
+    height: 1,
+    backgroundColor: COLORS.border,
+    marginVertical: 12,
+  },
+  verticalDivider: {
+    width: 1,
+    backgroundColor: COLORS.border,
+    alignSelf: 'stretch',
+  },
+  subStatsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  subStatItem: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  subStatLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.muted,
+    textTransform: 'uppercase',
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  subStatVal: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.text,
+  },
+  subStatSub: {
+    fontSize: 9,
+    color: COLORS.muted,
+    marginTop: 2,
+  },
+  collapsibleHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+  },
+  collapsibleTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  expandedContent: {
+    marginTop: 8,
+    backgroundColor: '#f8fafc',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#edf2f7',
+  },
+  noDataText: {
+    fontSize: 11,
+    color: COLORS.muted,
+    fontStyle: 'italic',
+    textAlign: 'center',
+    paddingVertical: 8,
+  },
+  breakdownRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  rowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: '#edf2f7',
+  },
+  breakdownItemName: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  breakdownItemSub: {
+    fontSize: 10,
+    color: COLORS.muted,
+    marginTop: 1,
+  },
+  breakdownItemAvg: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.secondary,
+  },
+  breakdownItemLabel: {
+    fontSize: 8,
+    color: COLORS.muted,
+  },
 });
 
 export default RevenueDashboard;

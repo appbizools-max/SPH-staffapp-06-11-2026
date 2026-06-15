@@ -94,13 +94,53 @@ const DoctorConsultationHistory = ({ navigation }) => {
     const unsubBranches = onSnapshot(qBranches, snap => {
       const list = []; snap.forEach(d => list.push({ id: d.id, ...d.data() })); setBranches(list);
     });
+
+    let patientsList = [];
+    let appointmentsList = [];
+
+    const combineAndSet = () => {
+      const combined = [...patientsList, ...appointmentsList];
+      setPatients(combined);
+    };
+
     // Fetch completed patients
-    const q = query(collection(db, 'patients'), where('status', 'in', ['completed', 'done', 'dispatched']));
-    const unsub = onSnapshot(q, snap => {
-      const list = []; snap.forEach(d => list.push({ id: d.id, ...d.data() }));
-      setPatients(list); setLoading(false);
+    const qPatients = query(collection(db, 'patients'), where('status', 'in', ['completed', 'done', 'dispatched']));
+    const unsubPatients = onSnapshot(qPatients, snap => {
+      const list = [];
+      snap.forEach(d => list.push({ id: d.id, _type: 'walkin', ...d.data() }));
+      patientsList = list;
+      combineAndSet();
+      setLoading(false);
     }, () => setLoading(false));
-    return () => { unsubBranches(); unsub(); };
+
+    // Fetch completed appointments
+    const qAppts = query(collection(db, 'appointments'), where('status', 'in', ['completed', 'done', 'dispatched']));
+    const unsubAppts = onSnapshot(qAppts, snap => {
+      const list = [];
+      snap.forEach(d => {
+        const appt = d.data();
+        list.push({
+          id: d.id,
+          _type: 'online',
+          ...appt,
+          fullName: appt.patientName || 'Online Patient',
+          phone: appt.phone || 'N/A',
+          registrationId: appt.registrationId || 'ONLINE',
+          appointmentDate: appt.dateString || appt.date || 'No Date',
+          appointmentTime: appt.timeSlot || 'N/A',
+          doctor: appt.doctorName || appt.doctor || 'Doctor'
+        });
+      });
+      appointmentsList = list;
+      combineAndSet();
+      setLoading(false);
+    }, () => setLoading(false));
+
+    return () => {
+      unsubBranches();
+      unsubPatients();
+      unsubAppts();
+    };
   }, []);
 
   const handleResetFilters = () => {
@@ -155,7 +195,8 @@ const DoctorConsultationHistory = ({ navigation }) => {
 
       // Source
       if (sourceFilter !== 'all') {
-        if ((p.source || 'Walk-in') !== sourceFilter) return false;
+        const pSource = (p.source === 'appointments' || p.source === 'UserApp' || p._type === 'online' || p.source === 'Patient App' || p.source === 'Online') ? 'Online' : (p.source || 'Walk-in');
+        if (pSource !== sourceFilter) return false;
       }
 
       // Payment mode
@@ -174,8 +215,16 @@ const DoctorConsultationHistory = ({ navigation }) => {
   const revStats = useMemo(() => {
     const paid = doctorHistory.filter(p => p.paymentStatus === 'paid');
     const total = paid.reduce((s, p) => s + (Number(p.paymentAmount) || 0), 0);
-    const cash = paid.filter(p => p.paymentMethod === 'cash').reduce((s, p) => s + (Number(p.paymentAmount) || 0), 0);
-    const upi = paid.filter(p => p.paymentMethod === 'upi').reduce((s, p) => s + (Number(p.paymentAmount) || 0), 0);
+    const cash = paid.reduce((s, p) => {
+      if (p.paymentMethod === 'cash') return s + (Number(p.paymentAmount) || 0);
+      if (p.paymentMethod === 'split' && p.paymentSplitDetails?.cash) return s + Number(p.paymentSplitDetails.cash);
+      return s;
+    }, 0);
+    const upi = paid.reduce((s, p) => {
+      if (p.paymentMethod === 'upi') return s + (Number(p.paymentAmount) || 0);
+      if (p.paymentMethod === 'split' && p.paymentSplitDetails?.upi) return s + Number(p.paymentSplitDetails.upi);
+      return s;
+    }, 0);
     const card = paid.filter(p => p.paymentMethod === 'card').reduce((s, p) => s + (Number(p.paymentAmount) || 0), 0);
     const srcStats = {};
     paid.forEach(p => { const s = p.source || 'Walk-in'; srcStats[s] = (srcStats[s] || 0) + (Number(p.paymentAmount) || 0); });
@@ -198,7 +247,8 @@ const DoctorConsultationHistory = ({ navigation }) => {
     if (pickerType === 'source') return [{ id: 'all', name: 'All Sources' }, ...PATIENT_SOURCES.map(s => ({ id: s, name: s }))];
     if (pickerType === 'method') return [
       { id: 'all', name: 'All Modes' },
-      { id: 'cash', name: 'Cash' }, { id: 'upi', name: 'UPI' }, { id: 'card', name: 'Card' }
+      { id: 'cash', name: 'Cash' }, { id: 'upi', name: 'UPI' }, { id: 'card', name: 'Card' },
+      { id: 'split', name: 'Split' }, { id: 'phone_link', name: 'Phone Link' }
     ];
     return [];
   };
@@ -245,7 +295,43 @@ const DoctorConsultationHistory = ({ navigation }) => {
         <View style={st.avatarWrap}>
           <View style={st.avatar}><User size={18} color={COLORS.secondary} /></View>
           <View style={{ flex: 1, marginLeft: 10 }}>
-            <Text style={st.patientName} numberOfLines={1}>{item.fullName || 'Unknown'}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4, marginRight: 8 }}>
+              <Text style={[st.patientName, { flexShrink: 1 }]} numberOfLines={1}>{item.fullName || 'Unknown'}</Text>
+              {(item.isOnline || item.source === 'appointments' || item._type === 'online' || item.source === 'UserApp' || item.source === 'Patient App' || item.raw?.source === 'appointments' || item.raw?.source === 'UserApp' || item.raw?.source === 'Patient App') && (
+                <View style={{
+                  backgroundColor: '#f5f3ff',
+                  borderColor: '#ddd6fe',
+                  borderWidth: 1,
+                  borderRadius: 6,
+                  paddingHorizontal: 4,
+                  paddingVertical: 1,
+                }}>
+                  <Text style={{
+                    color: '#7c3aed',
+                    fontSize: 7,
+                    fontWeight: '800',
+                    letterSpacing: 0.3
+                  }}>APP</Text>
+                </View>
+              )}
+              {item.packageId && (
+                <View style={{
+                  backgroundColor: '#ecfdf5',
+                  borderColor: '#a7f3d0',
+                  borderWidth: 1,
+                  borderRadius: 6,
+                  paddingHorizontal: 4,
+                  paddingVertical: 1,
+                }}>
+                  <Text style={{
+                    color: '#059669',
+                    fontSize: 7,
+                    fontWeight: '800',
+                    letterSpacing: 0.3
+                  }}>PKG</Text>
+                </View>
+              )}
+            </View>
             <Text style={st.patientPhone}>{item.phone || 'No Phone'}</Text>
           </View>
         </View>

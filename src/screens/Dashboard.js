@@ -23,10 +23,15 @@ import {
   scheduleWalkInPaymentNotification,
   registerForPushNotificationsAsync
 } from '../utils/notificationHelper';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
+import * as FileSystem from 'expo-file-system/legacy';
+import { APP_ICON_BASE64 } from './reception/MedicineFormEditor';
 
 // Configure your Razorpay Keys here for direct walk-in payments:
 const RAZORPAY_KEY_ID = 'rzp_test_SvVDajnY9Rt7H3';
 const RAZORPAY_KEY_SECRET = '29fAlDTfkRnB00t2FKv5GAlK';
+
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get('window');
 
@@ -54,6 +59,18 @@ const normalizeDoctorName = (name) => {
     .trim();
 };
 
+const getCanonicalBranchName = (name) => {
+  if (!name) return '';
+  const normalized = name.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (normalized.includes('kphb')) return 'KPHB Branch';
+  if (normalized.includes('madhapur')) return 'Madhapur Branch';
+  if (normalized.includes('chandnagar') || normalized.includes('chandanagar') || normalized.includes('chanda nagar')) return 'Chandanagar Branch';
+  if (normalized.includes('kukatpally')) return 'Kukatpally Branch';
+  if (normalized.includes('dilsukhnagar') || normalized.includes('dilshuknagar') || normalized.includes('dsnr')) return 'Dilshuknagar Branch';
+  if (normalized.includes('nallagandla')) return 'Nallagandla Branch';
+  return name.replace(/\b[a-z]/g, (char) => char.toUpperCase()).replace(/\s+/g, ' ').trim();
+};
+
 const getDoctorQueryNames = (name) => {
   if (!name) return [''];
   const clean = name.replace(/^dr\.\s*/i, '').replace(/^dr\s*/i, '').trim();
@@ -70,6 +87,276 @@ const getDoctorQueryNames = (name) => {
     variations.add(`dr. ${b.toLowerCase()}`);
   });
   return Array.from(variations);
+};
+
+const generateReceiptHtml = (appt) => {
+  const isSplit = appt.paymentMethod === 'split' || !!appt.paymentSplitDetails;
+
+  let paymentBreakdownRows = '';
+  let totalAmount = Number(appt.paymentAmount || appt.amount || appt.requestedAmount || 600);
+
+  if (appt.itemsPaid) {
+    const items = appt.itemsPaid;
+    if (items.consultation && Number(items.consultation) > 0) {
+      paymentBreakdownRows += `
+        <tr>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#475569;">Consultation Fee</td>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1e293b; text-align:right;">₹${Number(items.consultation).toFixed(2)}</td>
+        </tr>
+      `;
+    }
+    if (items.medicine && Number(items.medicine) > 0) {
+      paymentBreakdownRows += `
+        <tr>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#475569;">Medicine Fee</td>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1e293b; text-align:right;">₹${Number(items.medicine).toFixed(2)}</td>
+        </tr>
+      `;
+    }
+    if (items.dietPlan && Number(items.dietPlan) > 0) {
+      paymentBreakdownRows += `
+        <tr>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#475569;">Diet Plan Fee</td>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1e293b; text-align:right;">₹${Number(items.dietPlan).toFixed(2)}</td>
+        </tr>
+      `;
+    }
+  }
+
+  if (isSplit) {
+    let splitDetails = appt.paymentSplitDetails || {};
+    const methods = Object.keys(splitDetails);
+    if (methods.length > 0) {
+      paymentBreakdownRows += methods.map(method => `
+        <tr>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#475569; font-weight:bold; text-transform:capitalize;">Split Collection (${method.toUpperCase()})</td>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1e293b; text-align:right; font-weight:700;">₹${Number(splitDetails[method]).toFixed(2)}</td>
+        </tr>
+      `).join('');
+      totalAmount = methods.reduce((sum, m) => sum + Number(splitDetails[m]), 0);
+    } else {
+      paymentBreakdownRows += `
+        <tr>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#475569; font-weight:bold;">Split Collection</td>
+          <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1e293b; text-align:right; font-weight:700;">₹${totalAmount.toFixed(2)}</td>
+        </tr>
+      `;
+    }
+  } else {
+    const methodStr = (appt.paymentMethod || appt.method || 'cash').toUpperCase();
+    paymentBreakdownRows += `
+      <tr>
+        <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#475569; font-weight:bold;">Payment Mode (${methodStr})</td>
+        <td style="padding:10px; border-bottom:1px solid #e2e8f0; font-size:13px; color:#1e293b; text-align:right; font-weight:700;">₹${totalAmount.toFixed(2)}</td>
+      </tr>
+    `;
+  }
+
+  const patientName = appt.fullName || appt.patientName || 'Patient';
+  const cleanPhone = (appt.phone || '').replace(/\D/g, '').slice(-10);
+  const transactionId = appt.paymentId || 'TXN_' + Math.random().toString(36).substring(2, 10).toUpperCase();
+
+  let paidAtStr = 'N/A';
+  if (appt.paymentCollectedAt) {
+    try {
+      paidAtStr = typeof appt.paymentCollectedAt === 'string'
+        ? new Date(appt.paymentCollectedAt).toLocaleString('en-GB')
+        : new Date(appt.paymentCollectedAt.seconds * 1000).toLocaleString('en-GB');
+    } catch (e) {
+      paidAtStr = new Date().toLocaleString('en-GB');
+    }
+  } else {
+    paidAtStr = new Date().toLocaleString('en-GB');
+  }
+
+  const doctorName = appt.doctor || appt.doctorName || 'Consultant';
+  const branchName = getCanonicalBranchName(appt.branchName || appt.branchId) || 'Clinic Branch';
+  const apptDateStr = appt.appointmentDate || appt.dateString || appt.date || new Date().toLocaleDateString('en-GB');
+  const apptTimeStr = appt.appointmentTime || appt.timeSlot || 'N/A';
+  const specialtyStr = appt.specialty || 'General Homeopathy';
+
+  return `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8"/>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-family: Arial, sans-serif; background:#fff; padding: 20px; }
+    .receipt-container {
+      width:520px;
+      margin:0 auto;
+      border:2px solid #298FCA;
+      border-radius:12px;
+      padding: 24px;
+      position: relative;
+    }
+    .header {
+      display:flex;
+      justify-content:space-between;
+      align-items:center;
+      border-bottom:3px solid #298FCA;
+      padding-bottom:14px;
+    }
+    .clinic-logo-text { font-size:24px; font-weight:900; color:#298FCA; letter-spacing:1px; }
+    .clinic-tagline { font-size:9px; color:#64748b; margin-top:2px; letter-spacing:1px; font-weight:700; }
+    .receipt-title {
+      text-align:center;
+      font-size:18px;
+      font-weight:900;
+      color:#1e293b;
+      letter-spacing:2px;
+      margin: 15px 0;
+      text-transform: uppercase;
+    }
+    .meta-section {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 20px;
+      background: #f8fafc;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid #e2e8f0;
+    }
+    .meta-col { flex: 1; }
+    .meta-label { font-size: 10px; color: #64748b; text-transform: uppercase; font-weight: 800; }
+    .meta-value { font-size: 12px; color: #1e293b; font-weight: 700; margin-top: 2px; }
+    .details-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 25px;
+    }
+    .details-table th {
+      background: #298FCA;
+      color: #fff;
+      text-align: left;
+      padding: 10px;
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+    .details-table td {
+      padding: 12px 10px;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 13px;
+    }
+    .amount-box {
+      background: #f0fdf4;
+      border: 1.5px dashed #22c55e;
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 25px;
+    }
+    .amount-title { font-size: 14px; font-weight: 800; color: #166534; }
+    .amount-val { font-size: 18px; font-weight: 900; color: #166534; }
+    .paid-stamp {
+      border: 3px solid #22c55e;
+      color: #22c55e;
+      font-size: 14px;
+      font-weight: 900;
+      padding: 4px 10px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      transform: rotate(-5deg);
+      display: inline-block;
+    }
+    .footer {
+      border-top: 2px solid #e2e8f0;
+      padding-top: 15px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .footer-left { font-size: 10px; color: #64748b; line-height: 1.5; }
+    .footer-right { text-align: right; font-size: 10px; color: #64748b; line-height: 1.5; }
+    .branch-highlight { color: #298FCA; font-weight: 800; }
+  </style>
+</head>
+<body>
+  <div class="receipt-container">
+    <div class="header">
+      <div>
+        <div class="clinic-logo-text">SPIRITUAL</div>
+        <div class="clinic-tagline">WWW.SPIRITUALHOMEO.COM</div>
+      </div>
+      <div>
+        <img src="data:image/png;base64,${APP_ICON_BASE64}" style="height: 44px; width: 44px; border-radius: 6px;" />
+      </div>
+    </div>
+    <div class="receipt-title">Consultation Payment Receipt</div>
+    
+    <div class="meta-section">
+      <div class="meta-col">
+        <div class="meta-label">Patient Name</div>
+        <div class="meta-value">${patientName}</div>
+        <div style="font-size: 11px; color:#475569; margin-top: 2px;">+91 ${cleanPhone || 'N/A'}</div>
+      </div>
+      <div class="meta-col" style="text-align: right;">
+        <div class="meta-label">Receipt Date</div>
+        <div class="meta-value">${new Date().toLocaleDateString('en-GB')}</div>
+        <div style="font-size: 11px; color:#475569; margin-top: 2px;">TXN: ${transactionId}</div>
+      </div>
+    </div>
+
+    <table class="details-table">
+      <thead>
+        <tr>
+          <th>Consultation Details</th>
+          <th style="text-align: right;">Information</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td style="font-weight: 700; color: #1e293b;">Doctor Name</td>
+          <td style="text-align: right; color: #475569;">Dr. ${doctorName}</td>
+        </tr>
+        <tr>
+          <td style="font-weight: 700; color: #1e293b;">Specialty / Subject</td>
+          <td style="text-align: right; color: #475569;">${specialtyStr}</td>
+        </tr>
+        <tr>
+          <td style="font-weight: 700; color: #1e293b;">Appointment Schedule</td>
+          <td style="text-align: right; color: #475569;">${apptDateStr} at ${apptTimeStr}</td>
+        </tr>
+        <tr>
+          <td style="font-weight: 700; color: #1e293b;">Payment Method</td>
+          <td style="text-align: right; color: #475569; text-transform: uppercase;">${(appt.paymentMethod || appt.method || 'online').toUpperCase()}</td>
+        </tr>
+        ${paymentBreakdownRows}
+        <tr>
+          <td style="font-weight: 700; color: #1e293b;">Transaction Timestamp</td>
+          <td style="text-align: right; color: #475569;">${paidAtStr}</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="amount-box">
+      <div>
+        <div class="paid-stamp">PAID ✓</div>
+      </div>
+      <div style="text-align: right;">
+        <div class="amount-title">Total Amount Paid</div>
+        <div class="amount-val">₹${totalAmount.toFixed(2)}</div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="footer-left">
+        <div>☎ <span style="font-weight: 800; color: #1e293b;">9030 176 176</span></div>
+        <div>✉ support@spiritualhomeo.com</div>
+      </div>
+      <div class="footer-right">
+        <div>Branch: <span class="branch-highlight">${branchName}</span></div>
+        <div>www.spiritualhomeo.com</div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
+`;
 };
 
 const Dashboard = ({ navigation, setActiveTab }) => {
@@ -95,7 +382,18 @@ const Dashboard = ({ navigation, setActiveTab }) => {
   const [paymentModalVisible, setPaymentModalVisible] = React.useState(false);
   const [selectedPatientForPayment, setSelectedPatientForPayment] = React.useState(null);
   const [paymentMethod, setPaymentMethod] = React.useState('cash');
+  const [unlockRequest, setUnlockRequest] = React.useState(null);
+  const [requestingUnlock, setRequestingUnlock] = React.useState(false);
   const [feeAmount, setFeeAmount] = React.useState(600);
+
+  // Itemized billing states
+  const [includeConsultation, setIncludeConsultation] = React.useState(true);
+  const [consultationFee, setConsultationFee] = React.useState(500);
+  const [includeMedicine, setIncludeMedicine] = React.useState(false);
+  const [medicineFee, setMedicineFee] = React.useState(0);
+  const [includeDiet, setIncludeDiet] = React.useState(false);
+  const [dietFee, setDietFee] = React.useState(0);
+  const [activeDietPlanId, setActiveDietPlanId] = React.useState(null);
 
   // Unified counter & split payment states
   const [onlinePaymentTab, setOnlinePaymentTab] = React.useState('counter'); // 'app' or 'counter'
@@ -106,16 +404,52 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
   React.useEffect(() => {
     if (paymentModalVisible && selectedPatientForPayment) {
-      const activeFee = selectedPatientForPayment.paymentAmount || selectedPatientForPayment.requestedAmount || selectedPatientForPayment.amountRequested || selectedPatientForPayment.consultationFee || 600;
-      setFeeAmount(Number(activeFee));
       setSplitMethod1('cash');
       setSplitAmount1('');
       setSplitMethod2('upi');
       setSplitAmount2('');
-      setPaymentMethod('cash');
       setOnlinePaymentTab('counter');
     }
   }, [paymentModalVisible, selectedPatientForPayment]);
+
+  // Reactive Effect to recalculate feeAmount
+  React.useEffect(() => {
+    if (selectedPatientForPayment) {
+      const total = (includeConsultation ? Number(consultationFee || 0) : 0) +
+        (includeMedicine ? Number(medicineFee || 0) : 0) +
+        (includeDiet ? Number(dietFee || 0) : 0);
+      setFeeAmount(total);
+    }
+  }, [includeConsultation, consultationFee, includeMedicine, medicineFee, includeDiet, dietFee, selectedPatientForPayment]);
+
+  // Realtime listener for checkout unlock requests in Dashboard
+  React.useEffect(() => {
+    if (!selectedPatientForPayment?.id) {
+      setUnlockRequest(null);
+      return;
+    }
+    const qUnlock = query(
+      collection(db, 'checkout_unlock_requests'),
+      where('billId', '==', selectedPatientForPayment.id)
+    );
+    const unsubUnlock = onSnapshot(qUnlock, (snap) => {
+      if (!snap.empty) {
+        const list = [];
+        snap.forEach(d => list.push({ id: d.id, ...d.data() }));
+        list.sort((a, b) => {
+          const tA = a.createdAt?.toDate?.() || new Date(a.createdAt || 0);
+          const tB = b.createdAt?.toDate?.() || new Date(b.createdAt || 0);
+          return tB - tA;
+        });
+        setUnlockRequest(list[0]);
+      } else {
+        setUnlockRequest(null);
+      }
+    });
+    return () => {
+      if (unsubUnlock) unsubUnlock();
+    };
+  }, [selectedPatientForPayment?.id]);
 
   // Razorpay states (for walk-in payments only)
   const [razorpayQrCode, setRazorpayQrCode] = React.useState(null);
@@ -143,6 +477,128 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     }
     return out;
   };
+
+  const handleShareReceiptPDF = async (appt) => {
+    if (!appt) return;
+    let html = '';
+    try {
+      html = generateReceiptHtml(appt);
+      const { uri } = await Print.printToFileAsync({ html, base64: false });
+
+      // Copy to cache directory root to allow Android sharing permissions
+      const patientName = appt.fullName || appt.patientName || 'Patient';
+      const cleanPatientName = patientName.replace(/[^a-zA-Z0-9]/g, '_');
+      const shareableUri = FileSystem.cacheDirectory + `Receipt_${cleanPatientName}.pdf`;
+      await FileSystem.copyAsync({
+        from: uri,
+        to: shareableUri
+      });
+
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(shareableUri, {
+          mimeType: 'application/pdf',
+          dialogTitle: `Receipt – ${patientName}`,
+          UTI: 'com.adobe.pdf',
+        });
+      } else {
+        Alert.alert('Saved', `PDF saved at: ${shareableUri}`);
+      }
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      // Silently ignore user-initiated dismissals
+      if (
+        errMsg.toLowerCase().includes('cancel') ||
+        errMsg.toLowerCase().includes('reject') ||
+        errMsg.toLowerCase().includes('dismiss') ||
+        errMsg.toLowerCase().includes('processing')
+      ) {
+        return;
+      }
+      // Android file permission restriction: fall back to Print/Save PDF or WhatsApp
+      if (
+        errMsg.toLowerCase().includes('not allowed') ||
+        errMsg.toLowerCase().includes('given url') ||
+        errMsg.toLowerCase().includes('file under')
+      ) {
+        try {
+          await Print.printAsync({ html });
+          return;
+        } catch (printErr) {
+          console.warn('[Dashboard] Print fallback failed, falling back to WhatsApp:', printErr);
+        }
+        handleShareReceiptWhatsApp(appt);
+        return;
+      }
+      console.error('PDF error:', err);
+      const phone = appt.phone || '';
+      const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+      if (cleanPhone.length === 10) {
+        Alert.alert(
+          'Sharing Limit',
+          'Your device does not support direct PDF sharing. Prefilled text receipt will be shared via WhatsApp instead.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Open WhatsApp',
+              onPress: () => handleShareReceiptWhatsApp(appt)
+            }
+          ]
+        );
+      } else {
+        Alert.alert('Error', 'Could not generate or share receipt PDF. Please try again.');
+      }
+    }
+  };
+
+  const handleShareReceiptWhatsApp = (appt) => {
+    if (!appt) return;
+    let phone = appt.phone || '';
+    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
+    if (cleanPhone.length !== 10) {
+      Alert.alert('Phone Required', 'No valid 10-digit phone number found for this record.');
+      return;
+    }
+
+    const patientName = appt.fullName || appt.patientName || 'Patient';
+    const doctorName = appt.doctor || appt.doctorName || 'General Doctor';
+    const apptDate = appt.appointmentDate || appt.dateString || appt.date || new Date().toLocaleDateString('en-GB');
+    const timeSlot = appt.appointmentTime || appt.timeSlot || 'N/A';
+    const amountPaid = appt.paymentAmount || appt.amount || appt.requestedAmount || 600;
+    const paymentMethod = (appt.paymentMethod || appt.method || 'cash').toUpperCase();
+    const txnId = appt.paymentId || 'N/A';
+    const branchName = getCanonicalBranchName(appt.branchName || userData?.branchName || 'Clinic');
+
+    const message = `*SPIRITUAL HOMEOPATHY - PAYMENT RECEIPT*
+
+Dear *${patientName}*,
+
+Your payment has been successfully received. Thank you!
+
+*Receipt Details:*
+• *Patient Name:* ${patientName}
+• *Phone:* +91 ${cleanPhone}
+• *Doctor:* Dr. ${doctorName}
+• *Branch:* ${branchName}
+• *Appointment:* ${apptDate} (${timeSlot})
+• *Total Fee:* ₹${amountPaid}
+• *Payment Method:* ${paymentMethod}
+• *Transaction ID:* ${txnId}
+• *Payment Status:* PAID ✓
+
+For queries, contact support at 9030 176 176 or visit www.spiritualhomeo.com`;
+
+    const url = `whatsapp://send?phone=91${cleanPhone}&text=${encodeURIComponent(message)}`;
+    Linking.canOpenURL(url).then(supported => {
+      if (supported) {
+        Linking.openURL(url);
+      } else {
+        Linking.openURL(`https://api.whatsapp.com/send?phone=91${cleanPhone}&text=${encodeURIComponent(message)}`);
+      }
+    }).catch(err => {
+      Linking.openURL(`https://api.whatsapp.com/send?phone=91${cleanPhone}&text=${encodeURIComponent(message)}`);
+    });
+  };
+
 
   const generateRazorpayQR = async () => {
     if (loadingQr) return;
@@ -856,13 +1312,21 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       setPatientsLoading(false);
     };
 
+    // Construct target dates for querying
+    const targetDay = String(dashboardDate.getDate()).padStart(2, '0');
+    const targetMonth = String(dashboardDate.getMonth() + 1).padStart(2, '0');
+    const targetYear = dashboardDate.getFullYear();
+    const targetSlashDate = `${targetDay}/${targetMonth}/${targetYear}`;
+    const targetDashDate = `${targetYear}-${targetMonth}-${targetDay}`;
+
     if (userData.role === 'doctor') {
       // ---🩺 DOCTOR GLOBAL MULTI-BRANCH FETCH FLOW ---
 
-      // 1. Subscribe to 'patients' across all branches assigned to this doctor
+      // 1. Subscribe to 'patients' across all branches assigned to this doctor for the selected date
       const qPatients = query(
         collection(db, 'patients'),
-        where('status', 'in', ['booked', 'waiting', 'in-consultation', 'completed', 'done'])
+        where('status', 'in', ['booked', 'waiting', 'in-consultation', 'completed', 'done']),
+        where('appointmentDate', '==', targetSlashDate)
       );
 
       unsubPatients = onSnapshot(qPatients, (snap) => {
@@ -879,7 +1343,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             if (p.status === 'booked' && p.paymentStatus !== 'paid') {
               return;
             }
-            list.push({ id: doc.id, _type: 'walkin', ...p });
+            list.push({ id: doc.id, ...p, _type: 'walkin', firestoreCollection: 'patients' });
           }
         });
         latestWalkins = list;
@@ -888,10 +1352,11 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         console.error("Doctor patients snapshot error:", error);
       });
 
-      // 2. Subscribe to 'appointments' across all branches assigned to this doctor
+      // 2. Subscribe to 'appointments' across all branches assigned to this doctor for the selected date
       const qAppts = query(
         collection(db, 'appointments'),
-        where('status', 'in', ['pending', 'booked'])
+        where('status', 'in', ['pending', 'booked', 'confirmed', 'in-consultation', 'completed', 'done']),
+        where('dateString', '==', targetDashDate)
       );
 
       unsubAppointments = onSnapshot(qAppts, (snap) => {
@@ -920,6 +1385,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
               ...appt,
               id: doc.id,
               _type: 'online',
+              firestoreCollection: 'appointments',
               fullName: appt.patientName || 'Online Patient',
               regId: 'ONLINE',
               phone: appt.phone || 'N/A',
@@ -974,16 +1440,17 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       checkAndAdd(userData.branchName);
       const branchNames = Array.from(branchVariations);
 
-      // 1. Subscribe to walk-in registrations from 'patients'
+      // 1. Subscribe to walk-in registrations from 'patients' for the selected date
       const qPatients = query(
         collection(db, 'patients'),
-        where('branchId', 'in', branchNames)
+        where('branchId', 'in', branchNames),
+        where('appointmentDate', '==', targetSlashDate)
       );
 
       unsubPatients = onSnapshot(qPatients, (snap) => {
         const list = [];
         snap.forEach(doc => {
-          list.push({ id: doc.id, _type: 'walkin', ...doc.data() });
+          list.push({ id: doc.id, ...doc.data(), _type: 'walkin', firestoreCollection: 'patients' });
         });
         latestWalkins = list;
         combineAndSet();
@@ -991,10 +1458,11 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         console.error("Reception patients snapshot error:", error);
       });
 
-      // 2. Subscribe to online bookings from 'appointments'
+      // 2. Subscribe to online bookings from 'appointments' for the selected date
       const qAppts = query(
         collection(db, 'appointments'),
-        where('branchId', 'in', branchNames)
+        where('branchId', 'in', branchNames),
+        where('dateString', '==', targetDashDate)
       );
 
       unsubAppointments = onSnapshot(qAppts, (snap) => {
@@ -1013,6 +1481,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             ...appt,
             id: doc.id,
             _type: 'online',
+            firestoreCollection: 'appointments',
             fullName: appt.patientName || 'Online Patient',
             regId: 'ONLINE',
             phone: appt.phone || 'N/A',
@@ -1036,7 +1505,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       unsubAppointments();
       if (unsubscribeTarget) unsubscribeTarget();
     };
-  }, [userData]);
+  }, [userData, dashboardDate]);
 
   React.useEffect(() => {
     const task = setTimeout(() => {
@@ -1212,18 +1681,62 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     }
   };
 
-  const handleOpenPaymentModal = (patient) => {
+  const handleOpenPaymentModal = async (patient) => {
     setSelectedPatientForPayment(patient);
-    setFeeAmount(patient.requestedAmount || 500);
-    setPaymentMethod(patient._type === 'online' ? 'app' : 'cash');
+
+    const consultAmt = Number(patient.paymentAmount) || Number(patient.requestedAmount) || Number(patient.amountRequested) || Number(patient.consultationFee) || 500;
+    const hasMedFee = !!(patient.medicineFeeRequested && Number(patient.medicineFeeRequested) > 0);
+    const medAmt = hasMedFee ? Number(patient.medicineFeeRequested) : 0;
+
+    if (hasMedFee) {
+      setIncludeConsultation(false);
+      setConsultationFee(0);
+      setIncludeMedicine(true);
+      setMedicineFee(consultAmt + medAmt);
+    } else {
+      setIncludeConsultation(true);
+      setConsultationFee(consultAmt);
+      setIncludeMedicine(false);
+      setMedicineFee(0);
+    }
+    setIncludeDiet(false);
+    setDietFee(0);
+    setActiveDietPlanId(null);
+
+    // Default payment method: Online bookings (where firestoreCollection is appointments) default to "app"
+    const isOnline = patient.firestoreCollection === 'appointments' || patient._type === 'online';
+    const defaultMethod = isOnline ? 'app' : 'cash';
+    setPaymentMethod(defaultMethod);
     setPaymentModalVisible(true);
+
+    try {
+      const q = query(
+        collection(db, 'nutrition_plans'),
+        where('paymentStatus', '==', 'pending')
+      );
+      const snap = await getDocs(q);
+      const pendingPlan = snap.docs.find(doc => {
+        const data = doc.data();
+        const cleanPatientPhone = (patient.phone || '').replace(/\D/g, '').slice(-10);
+        const cleanPlanPhone = (data.patientPhone || '').replace(/\D/g, '').slice(-10);
+        return data.patientId === patient.id || (cleanPatientPhone && cleanPatientPhone === cleanPlanPhone);
+      });
+      if (pendingPlan) {
+        const dietPlanAmt = Number(pendingPlan.data().amount || 0);
+        setIncludeDiet(true);
+        setDietFee(dietPlanAmt);
+        setActiveDietPlanId(pendingPlan.id);
+      }
+    } catch (err) {
+      console.warn("Could not load pending nutrition plan:", err);
+    }
   };
 
   const handleMarkUnpaid = async () => {
     if (!selectedPatientForPayment) return;
 
     try {
-      const collectionName = selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients';
+      const collectionName = selectedPatientForPayment.firestoreCollection || (selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients');
       const ref = doc(db, collectionName, selectedPatientForPayment.id);
       const currentStatus = selectedPatientForPayment.status;
 
@@ -1242,22 +1755,141 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     }
   };
 
-  const handleSendFeeToPatient = async () => {
+  const handleSendFeeToPatient = async (splitDetails = null) => {
     if (!selectedPatientForPayment) return;
+    const isSplit = !!splitDetails;
     try {
-      const collectionName = selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients';
+      const collectionName = selectedPatientForPayment.firestoreCollection || (selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients');
       const ref = doc(db, collectionName, selectedPatientForPayment.id);
 
-      await updateDoc(ref, {
+      const itemsPaid = {
+        consultation: includeConsultation ? Number(consultationFee) : 0,
+        medicine: includeMedicine ? Number(medicineFee) : 0,
+        dietPlan: includeDiet ? Number(dietFee) : 0
+      };
+
+      const requestedAmount = Number(isSplit ? splitDetails.upiAmount : feeAmount);
+
+      const updatePayload = {
         paymentRequested: true,
-        requestedAmount: Number(feeAmount),
-        paymentRequestedAt: serverTimestamp()
-      });
+        requestedAmount: requestedAmount,
+        paymentRequestedAt: serverTimestamp(),
+        paymentMethod: isSplit ? 'split' : 'online',
+        itemsPaid: itemsPaid,
+        includeDiet: includeDiet,
+        activeDietPlanId: includeDiet ? activeDietPlanId : null,
+        ...(isSplit ? {
+          splitCounterAmount: Number(splitDetails.counterAmount),
+          splitCounterMethod: splitDetails.counterMethod || 'cash',
+          splitUpiAmount: Number(splitDetails.upiAmount)
+        } : {})
+      };
+
+      await updateDoc(ref, updatePayload);
+
+      // Mark matching nutrition plan as paid if diet plan checkbox selected
+      if (includeDiet && activeDietPlanId) {
+        try {
+          await updateDoc(doc(db, 'nutrition_plans', activeDietPlanId), {
+            paymentStatus: 'paid',
+            paymentCollectedAt: new Date().toISOString(),
+            paymentMethod: 'split',
+            amountPaid: Number(dietFee)
+          });
+
+          // Send notification to patient app
+          const patientUid = selectedPatientForPayment.patientId || selectedPatientForPayment.id;
+          if (patientUid && patientUid !== 'WALKIN_USER') {
+            await addDoc(collection(db, 'notifications'), {
+              userId: patientUid,
+              title: '🥦 30-Day Diet Plan Unlocked!',
+              body: 'Your custom 30-day nutrition and diet plan is now unlocked and available in your app!',
+              type: 'diet_unlocked',
+              isRead: false,
+              createdAt: serverTimestamp()
+            });
+          }
+        } catch (planErr) {
+          console.warn("Could not mark nutrition plan as paid:", planErr);
+        }
+      }
+
+      // Log immediate transaction for counter leg
+      if (isSplit && Number(splitDetails.counterAmount) > 0) {
+        await addDoc(collection(db, 'transactions'), {
+          type: includeMedicine ? 'medicine' : 'consultation',
+          patientId: selectedPatientForPayment.id,
+          patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Walk-in Patient',
+          amount: Number(splitDetails.counterAmount),
+          method: splitDetails.counterMethod,
+          branchId: selectedPatientForPayment.branchId || userData?.branchId || 'Unknown',
+          branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
+          recordedBy: userData?.name || 'Staff',
+          paymentId: 'SPLIT_COUNTER_' + splitDetails.counterMethod.toUpperCase(),
+          itemsPaid: itemsPaid,
+          timestamp: serverTimestamp()
+        });
+      }
 
       Alert.alert(
         "Request Sent",
-        `Consultation fee request of ₹${feeAmount} sent successfully to the patient app!`
+        isSplit
+          ? `Collected ₹${splitDetails.counterAmount} at counter. Sent UPI payment request of ₹${splitDetails.upiAmount} to patient.`
+          : `Consultation fee request of ₹${feeAmount} sent successfully to the patient app!`
       );
+
+      // Push notification trigger
+      try {
+        const cleanPhone = (selectedPatientForPayment.phone || '').replace(/\D/g, '').slice(-10);
+        let patientUid = selectedPatientForPayment.patientId || null;
+        if (!patientUid && cleanPhone) {
+          const qPatients = query(collection(db, 'patients'), where('phone', '==', cleanPhone));
+          const snapPatients = await getDocs(qPatients);
+          if (!snapPatients.empty) {
+            patientUid = snapPatients.docs[0].id;
+          }
+        }
+
+        if (patientUid && patientUid !== 'WALKIN_USER') {
+          const notifBody = isSplit
+            ? `₹${splitDetails.counterAmount} collected via ${splitDetails.counterMethod.toUpperCase()} at counter. Please pay remaining ₹${splitDetails.upiAmount} via UPI in the app.`
+            : `Spiritual Homeopathy - Clinic has requested ₹${feeAmount} for your consultation. Tap to pay online.`;
+
+          await addDoc(collection(db, 'notifications'), {
+            userId: patientUid,
+            title: isSplit ? '💰 Split Payment Requested' : '💳 Fee Payment Requested',
+            body: notifBody,
+            type: 'payment_requested',
+            amount: isSplit ? (Number(splitDetails.counterAmount) + Number(splitDetails.upiAmount)) : Number(feeAmount),
+            isRead: false,
+            createdAt: serverTimestamp()
+          });
+
+          const patientSnap = await getDoc(doc(db, 'patients', patientUid));
+          if (patientSnap.exists()) {
+            const token = patientSnap.data().expoPushToken;
+            if (token) {
+              await fetch('https://exp.host/--/api/v2/push/send', {
+                method: 'POST',
+                headers: {
+                  Accept: 'application/json',
+                  'Accept-encoding': 'gzip, deflate',
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  to: token,
+                  sound: 'default',
+                  title: isSplit ? '💰 Split Payment Requested' : '💳 Fee Payment Requested',
+                  body: notifBody,
+                  data: { type: 'payment_requested' },
+                }),
+              });
+            }
+          }
+        }
+      } catch (notifErr) {
+        console.error("Error sending notification:", notifErr);
+      }
 
       setPaymentModalVisible(false);
       setSelectedPatientForPayment(null);
@@ -1320,6 +1952,29 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     }
   };
 
+  const handleRequestUnlock = async () => {
+    if (!selectedPatientForPayment) return;
+    setRequestingUnlock(true);
+    try {
+      await addDoc(collection(db, 'checkout_unlock_requests'), {
+        billId: selectedPatientForPayment.id,
+        patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Patient',
+        patientPhone: selectedPatientForPayment.phone || 'N/A',
+        branchId: selectedPatientForPayment.branchId || userData?.branchId || 'Unknown',
+        branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
+        requestedBy: userData?.name || 'Receptionist (Mobile)',
+        status: 'pending',
+        createdAt: serverTimestamp()
+      });
+      Alert.alert('Sent', 'Unlock request sent to HR. Waiting for approval...');
+    } catch (err) {
+      console.error('Error creating unlock request:', err);
+      Alert.alert('Error', 'Failed to send unlock request.');
+    } finally {
+      setRequestingUnlock(false);
+    }
+  };
+
   const handleQuickPayment = async (razorpayPaymentId, isQrPayment = false) => {
     if (!selectedPatientForPayment) return;
 
@@ -1327,9 +1982,15 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     const split1Amt = parseFloat(splitAmount1) || 0;
     const split2Amt = parseFloat(splitAmount2) || 0;
 
+    const itemsPaid = {
+      consultation: includeConsultation ? Number(consultationFee) : 0,
+      medicine: includeMedicine ? Number(medicineFee) : 0,
+      dietPlan: includeDiet ? Number(dietFee) : 0
+    };
+
     if (usedMethod === 'split') {
       if (Math.round((split1Amt + split2Amt) * 100) !== Math.round(Number(feeAmount) * 100)) {
-        Alert.alert('Invalid Split Amounts', `The sum of split amounts (₹${split1Amt + split2Amt}) must equal the total consultation fee (₹${feeAmount}).`);
+        Alert.alert('Invalid Split Amounts', `The sum of split amounts (₹${split1Amt + split2Amt}) must equal the total fee (₹${feeAmount}).`);
         return;
       }
 
@@ -1341,7 +2002,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
         if (upiAmt > 0) {
           try {
-            const collectionName = selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients';
+            const collectionName = selectedPatientForPayment.firestoreCollection || (selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients');
             const ref = doc(db, collectionName, selectedPatientForPayment.id);
             const currentStatus = selectedPatientForPayment.status;
 
@@ -1355,13 +2016,43 @@ const Dashboard = ({ navigation, setActiveTab }) => {
               splitCounterMethod: counterMethod,
               splitCounterAmount: counterAmt,
               splitUpiAmount: upiAmt,
-              status: currentStatus === 'pending' ? 'waiting' : currentStatus
+              itemsPaid: itemsPaid,
+              includeDiet: includeDiet,
+              activeDietPlanId: includeDiet ? activeDietPlanId : null,
+              status: currentStatus === 'completed' ? 'done' : (currentStatus === 'pending' ? 'waiting' : currentStatus)
             });
+
+            // Mark matching nutrition plan as paid if diet plan checkbox selected
+            if (includeDiet && activeDietPlanId) {
+              try {
+                await updateDoc(doc(db, 'nutrition_plans', activeDietPlanId), {
+                  paymentStatus: 'paid',
+                  paymentCollectedAt: new Date().toISOString(),
+                  paymentMethod: 'split',
+                  amountPaid: Number(dietFee)
+                });
+
+                // Send notification to patient app
+                const patientUid = selectedPatientForPayment.patientId || selectedPatientForPayment.id;
+                if (patientUid && patientUid !== 'WALKIN_USER') {
+                  await addDoc(collection(db, 'notifications'), {
+                    userId: patientUid,
+                    title: '🥦 30-Day Diet Plan Unlocked!',
+                    body: 'Your custom 30-day nutrition and diet plan is now unlocked and available in your app!',
+                    type: 'diet_unlocked',
+                    isRead: false,
+                    createdAt: serverTimestamp()
+                  });
+                }
+              } catch (planErr) {
+                console.warn("Could not mark nutrition plan as paid:", planErr);
+              }
+            }
 
             // 2. Log immediate transaction for counter leg
             if (counterAmt > 0) {
               await addDoc(collection(db, 'transactions'), {
-                type: 'consultation',
+                type: includeMedicine ? 'medicine' : 'consultation',
                 patientId: selectedPatientForPayment.id,
                 patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Walk-in Patient',
                 amount: counterAmt,
@@ -1370,6 +2061,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                 branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
                 recordedBy: userData?.name || 'Staff',
                 paymentId: 'SPLIT_COUNTER_' + counterMethod.toUpperCase(),
+                itemsPaid: itemsPaid,
                 timestamp: serverTimestamp()
               });
             }
@@ -1423,6 +2115,18 @@ const Dashboard = ({ navigation, setActiveTab }) => {
               console.error("Error sending split notification:", notifErr);
             }
 
+            // Consume checkout unlock request if it was approved
+            if (unlockRequest && unlockRequest.status === 'approved') {
+              try {
+                await updateDoc(doc(db, 'checkout_unlock_requests', unlockRequest.id), {
+                  status: 'used',
+                  usedAt: new Date().toISOString()
+                });
+              } catch (err) {
+                console.warn('Error marking unlock request as used:', err);
+              }
+            }
+
             stopPolling();
             setPaymentModalVisible(false);
             setSelectedPatientForPayment(null);
@@ -1439,7 +2143,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     }
 
     try {
-      const collectionName = selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients';
+      const collectionName = selectedPatientForPayment.firestoreCollection || (selectedPatientForPayment._type === 'online' ? 'appointments' : 'patients');
       const ref = doc(db, collectionName, selectedPatientForPayment.id);
       const currentStatus = selectedPatientForPayment.status;
 
@@ -1448,18 +2152,65 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         paymentAmount: Number(feeAmount),
         paymentMethod: usedMethod,
         paymentCollectedAt: serverTimestamp(),
-        status: currentStatus === 'pending' ? 'waiting' : currentStatus,
-        paymentId: razorpayPaymentId || (selectedPatientForPayment._type === 'online' ? 'ONLINE_' : 'WALKIN_') + usedMethod.toUpperCase()
+        status: currentStatus === 'completed' ? 'done' : (currentStatus === 'pending' ? 'waiting' : currentStatus),
+        paymentId: razorpayPaymentId || (selectedPatientForPayment._type === 'online' ? 'ONLINE_' : 'WALKIN_') + usedMethod.toUpperCase(),
+        itemsPaid: itemsPaid,
+        includeDiet: includeDiet,
+        ...(usedMethod === 'split' ? {
+          paymentSplitDetails: {
+            [splitMethod1]: split1Amt,
+            [splitMethod2]: split2Amt
+          }
+        } : {})
       };
 
-      if (usedMethod === 'split') {
-        updateData.paymentSplitDetails = {
-          [splitMethod1]: split1Amt,
-          [splitMethod2]: split2Amt
-        };
+      await updateDoc(ref, updateData);
+
+      // Sync corresponding appointment if walk-in patient is paid
+      if (collectionName === 'patients' && selectedPatientForPayment.appointmentId) {
+        try {
+          await updateDoc(doc(db, 'appointments', selectedPatientForPayment.appointmentId), {
+            paymentStatus: 'paid',
+            paymentAmount: Number(feeAmount),
+            paymentMethod: usedMethod,
+            paymentCollectedAt: serverTimestamp(),
+            status: currentStatus === 'completed' ? 'done' : (currentStatus === 'pending' ? 'waiting' : currentStatus),
+            paymentId: razorpayPaymentId || 'WALKIN_' + usedMethod.toUpperCase(),
+            itemsPaid: itemsPaid,
+            includeDiet: includeDiet
+          });
+        } catch (apptSyncErr) {
+          console.warn("Could not sync corresponding appointment payment:", apptSyncErr);
+        }
       }
 
-      await updateDoc(ref, updateData);
+      // Mark matching nutrition plan as paid if diet plan checkbox selected
+      if (includeDiet && activeDietPlanId) {
+        try {
+          await updateDoc(doc(db, 'nutrition_plans', activeDietPlanId), {
+            paymentStatus: 'paid',
+            paymentCollectedAt: new Date().toISOString(),
+            paymentMethod: usedMethod,
+            amountPaid: Number(dietFee)
+          });
+
+          // Send notification to patient app
+          const patientUid = selectedPatientForPayment.patientId || selectedPatientForPayment.id;
+          if (patientUid && patientUid !== 'WALKIN_USER') {
+            await addDoc(collection(db, 'notifications'), {
+              userId: patientUid,
+              title: '🥦 30-Day Diet Plan Unlocked!',
+              body: 'Your custom 30-day nutrition and diet plan is now unlocked and available in your app!',
+              type: 'diet_unlocked',
+              isRead: false,
+              createdAt: serverTimestamp()
+            });
+          }
+        } catch (planErr) {
+          console.warn("Could not mark nutrition plan as paid:", planErr);
+        }
+      }
+
       // Award reward points ONLY if appointment is from Patient App (online booking)
       if (selectedPatientForPayment._type === 'online') {
         const amountPaid = Number(feeAmount);
@@ -1530,11 +2281,12 @@ const Dashboard = ({ navigation, setActiveTab }) => {
           });
         }
       }
+
       // Log revenue transaction
       if (usedMethod === 'split') {
         if (split1Amt > 0) {
           await addDoc(collection(db, 'transactions'), {
-            type: 'consultation',
+            type: includeMedicine ? 'medicine' : 'consultation',
             patientId: selectedPatientForPayment.id,
             patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Walk-in Patient',
             amount: split1Amt,
@@ -1543,12 +2295,13 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
             recordedBy: userData?.name || 'Staff',
             paymentId: razorpayPaymentId || ('SPLIT_LEG1_' + splitMethod1.toUpperCase()),
+            itemsPaid: itemsPaid,
             timestamp: serverTimestamp()
           });
         }
         if (split2Amt > 0) {
           await addDoc(collection(db, 'transactions'), {
-            type: 'consultation',
+            type: includeMedicine ? 'medicine' : 'consultation',
             patientId: selectedPatientForPayment.id,
             patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Walk-in Patient',
             amount: split2Amt,
@@ -1557,12 +2310,13 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
             recordedBy: userData?.name || 'Staff',
             paymentId: razorpayPaymentId || ('SPLIT_LEG2_' + splitMethod2.toUpperCase()),
+            itemsPaid: itemsPaid,
             timestamp: serverTimestamp()
           });
         }
       } else {
         await addDoc(collection(db, 'transactions'), {
-          type: 'consultation',
+          type: includeMedicine ? 'medicine' : 'consultation',
           patientId: selectedPatientForPayment.id,
           patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Walk-in Patient',
           amount: Number(feeAmount),
@@ -1571,6 +2325,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
           branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
           recordedBy: userData?.name || 'Staff',
           paymentId: razorpayPaymentId || '',
+          itemsPaid: itemsPaid,
           timestamp: serverTimestamp()
         });
       }
@@ -1595,7 +2350,11 @@ const Dashboard = ({ navigation, setActiveTab }) => {
           branchId: selectedPatientForPayment.branchId || userData?.branchId || 'Unknown',
           branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Unknown',
           source: 'UserApp',
+          appointmentId: selectedPatientForPayment.id, // Linked original appointment ID
           createdAt: new Date().toISOString(),
+          itemsPaid: itemsPaid,
+          includeDiet: includeDiet,
+          status: currentStatus === 'completed' ? 'done' : (currentStatus === 'pending' ? 'waiting' : currentStatus),
           ...(usedMethod === 'split' ? {
             paymentSplitDetails: {
               [splitMethod1]: split1Amt,
@@ -1706,6 +2465,18 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         console.error("Error in notification dispatch:", err);
       }
 
+      // Consume checkout unlock request if it was approved
+      if (unlockRequest && unlockRequest.status === 'approved') {
+        try {
+          await updateDoc(doc(db, 'checkout_unlock_requests', unlockRequest.id), {
+            status: 'used',
+            usedAt: new Date().toISOString()
+          });
+        } catch (err) {
+          console.warn('Error marking unlock request as used:', err);
+        }
+      }
+
       // Close payment modal and show confirmation screen
       stopPolling();
       setPaymentModalVisible(false);
@@ -1730,8 +2501,21 @@ const Dashboard = ({ navigation, setActiveTab }) => {
         amount: feeAmount,
         method: usedMethod,
         patientName: selectedPatientForPayment.fullName || selectedPatientForPayment.patientName || 'Patient',
-        paymentId: razorpayPaymentId || ('WALKIN_' + usedMethod.toUpperCase()),
-        isQr: isQrPayment
+        paymentId: razorpayPaymentId || ((selectedPatientForPayment._type === 'online' ? 'ONLINE_' : 'WALKIN_') + usedMethod.toUpperCase()),
+        isQr: isQrPayment,
+        phone: selectedPatientForPayment.phone || '',
+        doctorName: selectedPatientForPayment.doctor || selectedPatientForPayment.doctorName || 'Doctor',
+        specialty: selectedPatientForPayment.specialty || 'General Homeopathy',
+        branchName: selectedPatientForPayment.branchName || userData?.branchName || 'Clinic',
+        appointmentDate: selectedPatientForPayment.appointmentDate || selectedPatientForPayment.dateString || selectedPatientForPayment.date || '',
+        appointmentTime: selectedPatientForPayment.appointmentTime || selectedPatientForPayment.timeSlot || '',
+        paymentCollectedAt: new Date().toISOString(),
+        itemsPaid: itemsPaid,
+        includeDiet: includeDiet,
+        paymentSplitDetails: usedMethod === 'split' ? {
+          [splitMethod1]: split1Amt,
+          [splitMethod2]: split2Amt
+        } : null
       });
       setPayConfirmVisible(true);
 
@@ -1771,8 +2555,8 @@ const Dashboard = ({ navigation, setActiveTab }) => {
       const activePatients = todayPatients.filter(p => isMatchingDate(p.appointmentDate, dashboardDate)).filter(p => {
         const sP = (p.status || '').toLowerCase();
         return p.doctor === patient.doctor &&
-               (p.branchName || p.branchId) === (patient.branchName || patient.branchId) &&
-               (sP === 'waiting' || sP === 'pending' || sP === 'confirmed' || sP === 'booked');
+          (p.branchName || p.branchId) === (patient.branchName || patient.branchId) &&
+          (sP === 'waiting' || sP === 'pending' || sP === 'confirmed' || sP === 'booked');
       });
 
       const currentIndex = activePatients.findIndex(p => p.id === patient.id);
@@ -1785,7 +2569,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
       const coll1 = patient._type === 'online' ? 'appointments' : 'patients';
       const ref1 = doc(db, coll1, patient.id);
-      
+
       const coll2 = targetPatient._type === 'online' ? 'appointments' : 'patients';
       const ref2 = doc(db, coll2, targetPatient.id);
 
@@ -1957,15 +2741,15 @@ const Dashboard = ({ navigation, setActiveTab }) => {
     const patDocNorm = normalizeDoctorName(p.doctor);
     return patDocNorm && docNorm && (patDocNorm.includes(docNorm) || docNorm.includes(patDocNorm));
   });
-  
+
   const docBranchFiltered = doctorPatients.filter(p => dashSelectedBranch === 'All Branches' || normalizeBranchName(p.branchName || p.branchId) === dashSelectedBranch);
-  
+
   const docActiveCount = docBranchFiltered.filter(p => {
     const isCompleted = p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done';
     const isOnlineUnpaid = p.status === 'booked' && p.paymentStatus !== 'paid';
     return !isCompleted && !isOnlineUnpaid;
   }).length;
-  
+
   const docCompletedCount = docBranchFiltered.filter(p => p.status === 'completed' || p.doctorStatus === 'prescribed' || p.status === 'done').length;
   const docTotalCount = docBranchFiltered.length;
 
@@ -2065,6 +2849,16 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                     <Coins size={20} color="#f59e0b" />
                     <Text style={styles.drawerItemText}>Products Billing</Text>
                   </TouchableOpacity>
+
+                  <TouchableOpacity style={styles.drawerItem} onPress={() => { setDrawerVisible(false); navigation.navigate('DoctorNoShow'); }}>
+                    <CalendarClock size={20} color="#ef4444" />
+                    <Text style={styles.drawerItemText}>Doctor No Show</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity style={styles.drawerItem} onPress={() => { setDrawerVisible(false); navigation.navigate('MediaManager'); }}>
+                    <Video size={20} color="#8b5cf6" />
+                    <Text style={styles.drawerItemText}>Media Manager</Text>
+                  </TouchableOpacity>
                 </>
               )}
 
@@ -2118,10 +2912,11 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                 mode="date"
                 display="default"
                 minimumDate={new Date()}
-                onChange={(event, selectedDate) => {
+                onValueChange={(event, selectedDate) => {
                   setShowDashRescheduleDatePicker(false);
                   if (selectedDate) setDashRescheduleDate(selectedDate);
                 }}
+                onDismiss={() => setShowDashRescheduleDatePicker(false)}
               />
             )}
 
@@ -2279,7 +3074,7 @@ const Dashboard = ({ navigation, setActiveTab }) => {
             {/* 1. UPCOMING APPOINTMENTS SECTION */}
             <View style={styles.sectionHeader}>
               <Text style={styles.sectionTitleMain}>Upcoming Appointments ({waitingCount})</Text>
-              <TouchableOpacity onPress={() => setActiveTab && setActiveTab('ReceptionPanel')}>
+              <TouchableOpacity onPress={() => navigation.navigate('UpcomingAppointments')}>
                 <Text style={styles.viewAllText}>View All</Text>
               </TouchableOpacity>
             </View>
@@ -2306,115 +3101,126 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                   const absoluteIndex = todayPatientsFiltered.filter(p => p.status === 'waiting').findIndex(p => p.id === patient.id);
                   const queueNumberText = absoluteIndex !== -1 ? `Q${absoluteIndex + 1}` : 'Q?';
                   return (
-                  <Surface key={patient.id} style={styles.queueItemCard}>
-                    <View style={styles.queueHeader}>
-                      <Avatar.Text
-                        size={32}
-                        label={patient.fullName ? patient.fullName.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'P'}
-                        style={{ backgroundColor: COLORS.secondary + '15' }}
-                        labelStyle={{ color: COLORS.secondary, fontWeight: '800', fontSize: 10 }}
-                      />
-                      <View style={{
-                        backgroundColor: '#eff6ff', borderColor: '#bfdbfe', borderWidth: 1,
-                        borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, marginLeft: 8
-                      }}>
-                        <Text style={{ color: '#1e40af', fontSize: 10, fontWeight: '800' }}>{queueNumberText}</Text>
-                      </View>
-                      <View style={{ flex: 1, marginLeft: 10 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
-                          <Text style={styles.queueName}>{patient.fullName}</Text>
-                          {patient._type === 'online' && (
-                            <View style={{
-                              backgroundColor: '#eff6ff',
-                              borderColor: '#bfdbfe',
-                              borderWidth: 1,
-                              borderRadius: 6,
-                              paddingHorizontal: 4,
-                              paddingVertical: 1,
-                              marginLeft: 4
-                            }}>
-                              <Text style={{
-                                color: '#1e40af',
-                                fontSize: 7,
-                                fontWeight: '800',
-                                letterSpacing: 0.3
-                              }}>APP</Text>
-                            </View>
-                          )}
-                          {activePackageMobiles.has(patient.phone) && (
-                            <View style={{
-                              backgroundColor: '#ecfdf5',
-                              borderColor: '#a7f3d0',
-                              borderWidth: 1,
-                              borderRadius: 6,
-                              paddingHorizontal: 4,
-                              paddingVertical: 1,
-                              marginLeft: 4
-                            }}>
-                              <Text style={{
-                                color: '#047857',
-                                fontSize: 7,
-                                fontWeight: '800',
-                                letterSpacing: 0.3
-                              }}>PKG</Text>
-                            </View>
-                          )}
+                    <Surface key={patient.id} style={styles.queueItemCard}>
+                      <View style={styles.queueHeader}>
+                        <Avatar.Text
+                          size={32}
+                          label={patient.fullName ? patient.fullName.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() : 'P'}
+                          style={{ backgroundColor: COLORS.secondary + '15' }}
+                          labelStyle={{ color: COLORS.secondary, fontWeight: '800', fontSize: 10 }}
+                        />
+                        <View style={{
+                          backgroundColor: '#eff6ff', borderColor: '#bfdbfe', borderWidth: 1,
+                          borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, marginLeft: 8
+                        }}>
+                          <Text style={{ color: '#1e40af', fontSize: 10, fontWeight: '800' }}>{queueNumberText}</Text>
                         </View>
-                        <Text style={styles.queueSubtext}>Dr. {patient.doctor || 'Unassigned'}</Text>
+                        <View style={{ flex: 1, marginLeft: 10 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                            <Text style={styles.queueName}>{patient.fullName}</Text>
+                            {(patient.isOnline || patient.source === 'appointments' || patient._type === 'online' || patient.source === 'UserApp' || patient.source === 'Patient App' || patient.raw?.source === 'appointments' || patient.raw?.source === 'UserApp' || patient.raw?.source === 'Patient App') && (
+                              <View style={{
+                                backgroundColor: '#f5f3ff',
+                                borderColor: '#ddd6fe',
+                                borderWidth: 1,
+                                borderRadius: 6,
+                                paddingHorizontal: 4,
+                                paddingVertical: 1,
+                                marginLeft: 4
+                              }}>
+                                <Text style={{
+                                  color: '#7c3aed',
+                                  fontSize: 7,
+                                  fontWeight: '800',
+                                  letterSpacing: 0.3
+                                }}>APP</Text>
+                              </View>
+                            )}
+                            {activePackageMobiles.has(patient.phone) && (
+                              <View style={{
+                                backgroundColor: '#ecfdf5',
+                                borderColor: '#a7f3d0',
+                                borderWidth: 1,
+                                borderRadius: 6,
+                                paddingHorizontal: 4,
+                                paddingVertical: 1,
+                                marginLeft: 4
+                              }}>
+                                <Text style={{
+                                  color: '#047857',
+                                  fontSize: 7,
+                                  fontWeight: '800',
+                                  letterSpacing: 0.3
+                                }}>PKG</Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={styles.queueSubtext}>Dr. {patient.doctor || 'Unassigned'}</Text>
+                        </View>
+                        <View style={styles.timeSlotBadge}>
+                          <Clock size={10} color="#258ec8" style={{ marginRight: 3 }} />
+                          <Text style={styles.timeSlotBadgeText}>{patient.appointmentTime || '09:30 AM'}</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={styles.queueArrow}
+                          onPress={() => navigation.navigate('PatientDetails', { patientId: patient.id })}
+                        >
+                          <ChevronRight size={16} color={COLORS.muted} />
+                        </TouchableOpacity>
                       </View>
-                      <View style={styles.timeSlotBadge}>
-                        <Clock size={10} color="#258ec8" style={{ marginRight: 3 }} />
-                        <Text style={styles.timeSlotBadgeText}>{patient.appointmentTime || '09:30 AM'}</Text>
-                      </View>
-                      <TouchableOpacity
-                        style={styles.queueArrow}
-                        onPress={() => navigation.navigate('PatientDetails', { patientId: patient.id })}
-                      >
-                        <ChevronRight size={16} color={COLORS.muted} />
-                      </TouchableOpacity>
-                    </View>
 
-                    {/* Action Footer – WhatsApp & Reschedule Icon Buttons */}
-                    <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 10, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 12 }}>
-                      <TouchableOpacity
-                        style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
-                        onPress={() => handleMoveQueueDash(patient, 'up')}
-                      >
-                        <ArrowUp size={16} color="#258ec8" />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
-                        onPress={() => handleMoveQueueDash(patient, 'down')}
-                      >
-                        <ArrowDown size={16} color="#258ec8" />
-                      </TouchableOpacity>
-                      <View style={{ flex: 1 }} />
-                      <TouchableOpacity
-                        style={{
-                          width: 34, height: 34, borderRadius: 17,
-                          borderWidth: 1.5, borderColor: '#25d366',
-                          backgroundColor: 'rgba(37,211,102,0.07)',
-                          alignItems: 'center', justifyContent: 'center'
-                        }}
-                        onPress={() => handleWhatsAppDash(patient.phone, patient.fullName)}
-                      >
-                        <WhatsAppIcon size={16} color="#25d366" />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={{
-                          width: 34, height: 34, borderRadius: 17,
-                          borderWidth: 1.5, borderColor: '#258ec8',
-                          backgroundColor: 'rgba(37,142,200,0.07)',
-                          alignItems: 'center', justifyContent: 'center'
-                        }}
-                        onPress={() => openRescheduleDash(patient)}
-                      >
-                        <CalendarClock size={16} color="#258ec8" />
-                      </TouchableOpacity>
-                    </View>
-                  </Surface>
-                );
-              })
+                      {/* Action Footer – WhatsApp & Reschedule Icon Buttons */}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12, gap: 10, borderTopWidth: 1, borderTopColor: '#f1f5f9', paddingTop: 12 }}>
+                        <TouchableOpacity
+                          style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
+                          onPress={() => handleMoveQueueDash(patient, 'up')}
+                        >
+                          <ArrowUp size={16} color="#258ec8" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={{ padding: 6, backgroundColor: 'rgba(37, 142, 200, 0.1)', borderRadius: 8 }}
+                          onPress={() => handleMoveQueueDash(patient, 'down')}
+                        >
+                          <ArrowDown size={16} color="#258ec8" />
+                        </TouchableOpacity>
+                        <View style={{ flex: 1 }} />
+                        <TouchableOpacity
+                          style={{
+                            width: 34, height: 34, borderRadius: 17,
+                            borderWidth: 1.5, borderColor: '#25d366',
+                            backgroundColor: 'rgba(37,211,102,0.07)',
+                            alignItems: 'center', justifyContent: 'center'
+                          }}
+                          onPress={() => handleWhatsAppDash(patient.phone, patient.fullName)}
+                        >
+                          <WhatsAppIcon size={16} color="#25d366" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={{
+                            width: 34, height: 34, borderRadius: 17,
+                            borderWidth: 1.5, borderColor: '#258ec8',
+                            backgroundColor: 'rgba(37,142,200,0.07)',
+                            alignItems: 'center', justifyContent: 'center'
+                          }}
+                          onPress={() => openRescheduleDash(patient)}
+                        >
+                          <CalendarClock size={16} color="#258ec8" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={{
+                            width: 34, height: 34, borderRadius: 17,
+                            borderWidth: 1.5, borderColor: '#ef4444',
+                            backgroundColor: 'rgba(239,68,68,0.07)',
+                            alignItems: 'center', justifyContent: 'center'
+                          }}
+                          onPress={() => handleDeleteAppointment(patient)}
+                        >
+                          <Trash2 size={16} color="#ef4444" />
+                        </TouchableOpacity>
+                      </View>
+                    </Surface>
+                  );
+                })
             )}
 
             {/* 1.5. IN CONSULTATION SECTION */}
@@ -2510,6 +3316,17 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                       >
                         <CalendarClock size={16} color="#258ec8" />
                       </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{
+                          width: 34, height: 34, borderRadius: 17,
+                          borderWidth: 1.5, borderColor: '#ef4444',
+                          backgroundColor: 'rgba(239,68,68,0.07)',
+                          alignItems: 'center', justifyContent: 'center'
+                        }}
+                        onPress={() => handleDeleteAppointment(patient)}
+                      >
+                        <Trash2 size={16} color="#ef4444" />
+                      </TouchableOpacity>
                     </View>
                   </Surface>
                 ))
@@ -2543,9 +3360,43 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                         <Text style={[styles.queueName, { textDecorationLine: 'line-through', color: COLORS.muted }]}>{patient.fullName}</Text>
                         <Text style={styles.queueSubtext}>Completed with Dr. {patient.doctor?.split(' ').pop() || 'Consultant'}</Text>
                       </View>
-                      <View style={styles.completedBadge}>
-                        <CheckCircle2 size={11} color="#10b981" style={{ marginRight: 4 }} />
-                        <Text style={styles.completedBadgeText}>PAID</Text>
+                      {patient.status === 'completed' ? (
+                        <TouchableOpacity
+                          style={{ backgroundColor: '#10b981', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, marginRight: 4, justifyContent: 'center', alignItems: 'center' }}
+                          onPress={async () => {
+                            try {
+                              const collectionName = patient.firestoreCollection || (patient._type === 'online' ? 'appointments' : 'patients');
+                              await updateDoc(doc(db, collectionName, patient.id), {
+                                status: 'done',
+                                updatedAt: serverTimestamp()
+                              });
+                              Alert.alert('Visit Completed', 'Patient visit has been finalized successfully!');
+                            } catch (e) {
+                              Alert.alert('Error', 'Failed to complete visit: ' + e.message);
+                            }
+                          }}
+                        >
+                          <Text style={{ fontSize: 9, fontWeight: '800', color: '#fff' }}>Complete Visit</Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={styles.completedBadge}>
+                          <CheckCircle2 size={11} color="#10b981" style={{ marginRight: 4 }} />
+                          <Text style={styles.completedBadgeText}>PAID</Text>
+                        </View>
+                      )}
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 8 }}>
+                        <TouchableOpacity
+                          style={{ padding: 6, backgroundColor: '#ecfdf5', borderRadius: 6, borderWidth: 1, borderColor: '#d1fae5' }}
+                          onPress={() => handleShareReceiptWhatsApp(patient)}
+                        >
+                          <WhatsAppIcon size={14} color="#25d366" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={{ padding: 6, backgroundColor: '#eff6ff', borderRadius: 6, borderWidth: 1, borderColor: '#dbeafe' }}
+                          onPress={() => handleShareReceiptPDF(patient)}
+                        >
+                          <FileText size={14} color="#258ec8" />
+                        </TouchableOpacity>
                       </View>
                       <TouchableOpacity
                         style={styles.queueArrow}
@@ -2713,9 +3564,21 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                               <Text style={{ color: '#047857', fontSize: 7, fontWeight: '800', letterSpacing: 0.3 }}>{patient.branchName.toUpperCase()}</Text>
                             </View>
                           )}
-                          {patient._type === 'online' && (
-                            <View style={{ backgroundColor: '#eff6ff', borderColor: '#bfdbfe', borderWidth: 1, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 1 }}>
-                              <Text style={{ color: '#1e40af', fontSize: 7, fontWeight: '800', letterSpacing: 0.3 }}>APP</Text>
+                          {(patient.isOnline || patient.source === 'appointments' || patient._type === 'online' || patient.source === 'UserApp' || patient.source === 'Patient App' || patient.raw?.source === 'appointments' || patient.raw?.source === 'UserApp' || patient.raw?.source === 'Patient App') && (
+                            <View style={{
+                              backgroundColor: '#f5f3ff',
+                              borderColor: '#ddd6fe',
+                              borderWidth: 1,
+                              borderRadius: 6,
+                              paddingHorizontal: 4,
+                              paddingVertical: 1
+                            }}>
+                              <Text style={{
+                                color: '#7c3aed',
+                                fontSize: 7,
+                                fontWeight: '800',
+                                letterSpacing: 0.3
+                              }}>APP</Text>
                             </View>
                           )}
                           {activePackageMobiles.has(patient.phone) && (
@@ -3183,12 +4046,11 @@ const Dashboard = ({ navigation, setActiveTab }) => {
                   <View style={styles.bookingMiniCard}>
                     <Text style={[styles.bookingMiniVal, { color: '#8b5cf6' }]}>{hrCalculatedStats.upcomingBookings}</Text>
                     <Text style={styles.bookingMiniLabel}>Upcoming</Text>
-                  </View>
-
-                  {/* Selected Date Bookings Card */}
-                  <View style={[styles.bookingMiniCard, { flex: 2, minWidth: (SCREEN_W - 88) * 0.6, backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }]}>
-                    <Text style={[styles.bookingMiniVal, { color: COLORS.success }]}>{hrCalculatedStats.selectedDateBookings}</Text>
-                    <Text style={[styles.bookingMiniLabel, { color: '#166534' }]}>On Selected Date</Text>
+                    {/* Selected Date Bookings Card */}
+                    <View style={[styles.bookingMiniCard, { flex: 2, minWidth: (SCREEN_W - 88) * 0.6, backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }]}>
+                      <Text style={[styles.bookingMiniVal, { color: COLORS.success }]}>{hrCalculatedStats.selectedDateBookings}</Text>
+                      <Text style={[styles.bookingMiniLabel, { color: '#166534' }]}>On Selected Date</Text>
+                    </View>
                   </View>
                 </View>
               </Surface>
@@ -3201,935 +4063,1067 @@ const Dashboard = ({ navigation, setActiveTab }) => {
 
       {/* Quick Payment Modal */}
       <Modal visible={paymentModalVisible} transparent animationType="slide" onRequestClose={() => setPaymentModalVisible(false)}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={styles.paymentModalOverlay}
-        >
-          <View style={[styles.paymentModalContent, { maxHeight: '85%' }]}>
-            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-
-              {/* Header */}
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                <Text style={styles.paymentModalTitle}>
-                  {selectedPatientForPayment?._type === 'online' ? 'App Booking Payment' : 'Walk-in Payment'}
-                </Text>
-                <TouchableOpacity onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}>
-                  <X size={20} color={COLORS.muted} />
-                </TouchableOpacity>
-              </View>
-              <Text style={styles.paymentModalSub}>
-                Patient: {selectedPatientForPayment?.fullName || selectedPatientForPayment?.patientName || 'Unknown'}
-              </Text>
-
-              {/* Amount Input */}
-              <View style={styles.amountInputRow}>
-                <Text style={styles.amountLabel}>Amount (₹):</Text>
-                <RNTextInput
-                  style={{ fontSize: 20, fontWeight: '800', color: COLORS.text, borderBottomWidth: 2, borderColor: COLORS.secondary, width: 110, textAlign: 'center', paddingVertical: 2 }}
-                  keyboardType="numeric"
-                  value={String(feeAmount)}
-                  onChangeText={(text) => { stopPolling(); setFeeAmount(Number(text) || 0); }}
-                />
-              </View>
-
-              {/* Flat Payment Method Selection */}
-              <View>
-                <Text style={[styles.methodLabel, { marginTop: 12 }]}>Payment Method:</Text>
-                <View style={[styles.methodRow, { flexWrap: 'wrap', gap: 8 }]}>
-                  {(() => {
-                    const methods = [
-                      { id: 'cash', label: 'Cash' },
-                      { id: 'upi', label: 'Razorpay' },
-                      { id: 'card', label: 'Card' },
-                      { id: 'split', label: 'Split' }
-                    ];
-                    if (selectedPatientForPayment?._type === 'online') {
-                      methods.push({ id: 'app', label: 'Patient App' });
-                    }
-                    return methods;
-                  })().map((m) => (
-                    <TouchableOpacity
-                      key={m.id}
-                      style={[
-                        styles.methodButton,
-                        { flex: 1, minWidth: '45%' },
-                        paymentMethod === m.id && styles.methodButtonSelected
-                      ]}
-                      onPress={() => { stopPolling(); setPaymentMethod(m.id); }}
-                    >
-                      <Text style={[styles.methodButtonText, paymentMethod === m.id && styles.methodButtonTextSelected]}>
-                        {m.label}
-                      </Text>
+        {(() => {
+          const isPaid = selectedPatientForPayment?.paymentStatus === 'paid';
+          const isUnlocked = unlockRequest?.status === 'approved';
+          const showBlockMessage = isPaid && !isUnlocked;
+          return (
+            <KeyboardAvoidingView
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+              style={styles.paymentModalOverlay}
+            >
+              <View style={[styles.paymentModalContent, { maxHeight: '85%' }]}>
+                <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                    <Text style={styles.paymentModalTitle}>
+                      {selectedPatientForPayment?._type === 'online' ? 'Appointment Payment' : 'Counter Payment'}
+                    </Text>
+                    <TouchableOpacity onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}>
+                      <X size={20} color={COLORS.muted} />
                     </TouchableOpacity>
-                  ))}
-                </View>
-
-                {/* Modal payment body layout */}
-                {paymentMethod === 'app' ? (
-                  /* SEND TO PATIENT APP FLOW */
-                  <View>
-                    <View style={{ backgroundColor: '#eff6ff', borderRadius: 12, padding: 12, marginVertical: 12 }}>
-                      <Text style={{ fontSize: 12, color: '#1e40af', fontWeight: '700', marginBottom: 4 }}>App Booking Flow</Text>
-                      <Text style={{ fontSize: 11, color: '#3b82f6', lineHeight: 16 }}>
-                        Click "Send to Patient" to notify the patient to pay ₹{feeAmount} via the Patient App. The patient will receive a payment notification and can pay via Razorpay.
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-                      <Button
-                        mode="outlined"
-                        onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}
-                        style={{ flex: 1, borderColor: COLORS.border }}
-                        textColor={COLORS.muted}
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        mode="contained"
-                        onPress={handleSendFeeToPatient}
-                        style={{ flex: 1.5, backgroundColor: COLORS.secondary }}
-                      >
-                        Send to Patient
-                      </Button>
-                    </View>
                   </View>
-                ) : (
-                  /* COLLECT AT COUNTER FLOW (Online or Walk-in) */
-                  <View>
 
+                  <View style={{ backgroundColor: '#f8fafc', padding: 16, borderRadius: 12, marginBottom: 16, borderWidth: 1, borderColor: '#f1f5f9', gap: 10 }}>
+                    <Text style={{ fontSize: 12, color: COLORS.muted, fontWeight: '600' }}>
+                      Patient: <Text style={{ color: COLORS.text, fontWeight: '700' }}>{selectedPatientForPayment?.fullName || selectedPatientForPayment?.patientName}</Text>
+                    </Text>
 
-                  {/* Split Payment Form Fields */}
-                  {paymentMethod === 'split' && (
-                    <View style={{ backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, borderStyle: 'solid', borderWidth: 1, borderColor: '#cbd5e1', marginVertical: 12 }}>
-                      <Text style={{ fontSize: 13, color: COLORS.text, fontWeight: '700', marginBottom: 12 }}>Split Consultation Fee</Text>
-
-                      {/* Split 1 */}
-                      <View style={{ marginBottom: 12 }}>
-                        <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 6 }}>
-                          {['cash', 'upi', 'card'].map((m) => {
-                            const isActive = splitMethod1 === m;
-                            return (
-                              <TouchableOpacity
-                                key={`split1-${m}`}
-                                style={{ flex: 1, alignItems: 'center', backgroundColor: isActive ? '#3b82f6' : 'transparent', borderRadius: 6, paddingVertical: 4 }}
-                                onPress={() => setSplitMethod1(m)}
-                              >
-                                <Text style={{ fontSize: 10, fontWeight: '700', color: isActive ? '#ffffff' : '#64748b' }}>
-                                  {m.toUpperCase()}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
+                    {/* Consultation Only Row */}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <TouchableOpacity
+                        style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+                        onPress={() => {
+                          if (showBlockMessage) return;
+                          stopPolling();
+                          const nextVal = !includeConsultation;
+                          setIncludeConsultation(nextVal);
+                          if (nextVal) {
+                            setIncludeMedicine(false);
+                            if (consultationFee === 0) {
+                              const consultAmt = selectedPatientForPayment ? (Number(selectedPatientForPayment.paymentAmount) || Number(selectedPatientForPayment.requestedAmount) || Number(selectedPatientForPayment.amountRequested) || Number(selectedPatientForPayment.consultationFee) || 500) : 500;
+                              setConsultationFee(medicineFee || consultAmt);
+                            }
+                            setMedicineFee(0);
+                          }
+                        }}
+                      >
+                        <View style={{
+                          width: 20,
+                          height: 20,
+                          borderRadius: 4,
+                          borderWidth: 2,
+                          borderColor: includeConsultation ? COLORS.secondary : '#cbd5e1',
+                          backgroundColor: includeConsultation ? COLORS.secondary : 'transparent',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          marginRight: 8
+                        }}>
+                          {includeConsultation && <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>✓</Text>}
                         </View>
+                        <Text style={{ fontSize: 13, color: COLORS.text, fontWeight: '600' }}>Consultation Only</Text>
+                      </TouchableOpacity>
+                      {includeConsultation && (
                         <RNTextInput
-                          placeholder={`Amount for ${splitMethod1.toUpperCase()}`}
+                          editable={!showBlockMessage}
+                          style={{ borderBottomWidth: 1, borderColor: '#cbd5e1', width: 70, textAlign: 'right', fontSize: 13, color: COLORS.text, paddingVertical: 2 }}
                           keyboardType="numeric"
-                          value={splitAmount1}
-                          onChangeText={(text) => {
-                            setSplitAmount1(text);
-                            const rem = Number(feeAmount) - (parseFloat(text) || 0);
-                            setSplitAmount2(rem > 0 ? String(rem) : '');
+                          value={String(consultationFee)}
+                          onChangeText={(text) => { stopPolling(); setConsultationFee(Number(text) || 0); }}
+                        />
+                      )}
+                    </View>
+
+                    {/* Consultation & Medicine Row */}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <TouchableOpacity
+                        style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+                        onPress={() => {
+                          if (showBlockMessage) return;
+                          stopPolling();
+                          const nextVal = !includeMedicine;
+                          setIncludeMedicine(nextVal);
+                          if (nextVal) {
+                            setIncludeConsultation(false);
+                            if (medicineFee === 0) {
+                              const consultAmt = selectedPatientForPayment ? (Number(selectedPatientForPayment.paymentAmount) || Number(selectedPatientForPayment.requestedAmount) || Number(selectedPatientForPayment.amountRequested) || Number(selectedPatientForPayment.consultationFee) || 500) : 500;
+                              const medAmt = selectedPatientForPayment ? (Number(selectedPatientForPayment.medicineFeeRequested) || 0) : 0;
+                              setMedicineFee(consultationFee || (consultAmt + medAmt));
+                            }
+                            setConsultationFee(0);
+                          }
+                        }}
+                      >
+                        <View style={{
+                          width: 20,
+                          height: 20,
+                          borderRadius: 4,
+                          borderWidth: 2,
+                          borderColor: includeMedicine ? COLORS.secondary : '#cbd5e1',
+                          backgroundColor: includeMedicine ? COLORS.secondary : 'transparent',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          marginRight: 8
+                        }}>
+                          {includeMedicine && <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>✓</Text>}
+                        </View>
+                        <Text style={{ fontSize: 13, color: COLORS.text, fontWeight: '600' }}>Consultation & Medicine Fee</Text>
+                      </TouchableOpacity>
+                      {includeMedicine && (
+                        <RNTextInput
+                          editable={!showBlockMessage}
+                          style={{ borderBottomWidth: 1, borderColor: '#cbd5e1', width: 70, textAlign: 'right', fontSize: 13, color: COLORS.text, paddingVertical: 2 }}
+                          keyboardType="numeric"
+                          value={String(medicineFee)}
+                          onChangeText={(text) => { stopPolling(); setMedicineFee(Number(text) || 0); }}
+                        />
+                      )}
+                    </View>
+
+                    {/* Diet Plan Row */}
+                    {activeDietPlanId && (
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <TouchableOpacity
+                          style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+                          onPress={() => {
+                            if (showBlockMessage) return;
+                            stopPolling();
+                            setIncludeDiet(!includeDiet);
                           }}
-                          style={{ height: 40, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
-                        />
+                        >
+                          <View style={{
+                            width: 20,
+                            height: 20,
+                            borderRadius: 4,
+                            borderWidth: 2,
+                            borderColor: includeDiet ? COLORS.secondary : '#cbd5e1',
+                            backgroundColor: includeDiet ? COLORS.secondary : 'transparent',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            marginRight: 8
+                          }}>
+                            {includeDiet && <Text style={{ color: '#fff', fontSize: 10, fontWeight: 'bold' }}>✓</Text>}
+                          </View>
+                          <Text style={{ fontSize: 13, color: '#10b981', fontWeight: '700' }}>Diet Plan Fee</Text>
+                        </TouchableOpacity>
+                        {includeDiet && (
+                          <RNTextInput
+                            editable={!showBlockMessage}
+                            style={{ borderBottomWidth: 1, borderColor: '#cbd5e1', width: 70, textAlign: 'right', fontSize: 13, color: COLORS.text, paddingVertical: 2 }}
+                            keyboardType="numeric"
+                            value={String(dietFee)}
+                            onChangeText={(text) => { stopPolling(); setDietFee(Number(text) || 0); }}
+                          />
+                        )}
                       </View>
-
-                      {/* Split 2 */}
-                      <View style={{ marginBottom: 12 }}>
-                        <View style={{ flexDirection: 'row', gap: 4, backgroundColor: '#f1f5f9', borderRadius: 8, padding: 3, marginBottom: 6 }}>
-                          {['cash', 'upi', 'card'].map((m) => {
-                            const isActive = splitMethod2 === m;
-                            return (
-                              <TouchableOpacity
-                                key={`split2-${m}`}
-                                style={{ flex: 1, alignItems: 'center', backgroundColor: isActive ? '#3b82f6' : 'transparent', borderRadius: 6, paddingVertical: 4 }}
-                                onPress={() => setSplitMethod2(m)}
-                              >
-                                <Text style={{ fontSize: 10, fontWeight: '700', color: isActive ? '#ffffff' : '#64748b' }}>
-                                  {m.toUpperCase()}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                        <RNTextInput
-                          placeholder={`Amount for ${splitMethod2.toUpperCase()}`}
-                          keyboardType="numeric"
-                          value={splitAmount2}
-                          onChangeText={setSplitAmount2}
-                          style={{ height: 40, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
-                        />
-                      </View>
-
-                      {/* Summary Row */}
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, marginTop: 4 }}>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: COLORS.muted }}>Total Entered:</Text>
-                        <Text style={{ fontSize: 13, fontWeight: '800', color: Math.round(((parseFloat(splitAmount1) || 0) + (parseFloat(splitAmount2) || 0)) * 100) === Math.round(Number(feeAmount) * 100) ? '#10b981' : '#ef4444' }}>
-                          ₹{(parseFloat(splitAmount1) || 0) + (parseFloat(splitAmount2) || 0)} / ₹{feeAmount}
-                        </Text>
-                      </View>
-                    </View>
-                  )}
-
-                  {/* UPI Checkout Section */}
-                  {paymentMethod === 'upi' && (
-                    <View style={{ alignItems: 'center', marginVertical: 12, backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, borderStyle: 'dashed', borderWidth: 1.5, borderColor: '#cbd5e1', justifyContent: 'center' }}>
-                      <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', fontWeight: '700', marginBottom: 8 }}>
-                        Pay using Razorpay Payment Gateway
-                      </Text>
-                      <Text style={{ fontSize: 10, color: '#94a3b8', textAlign: 'center', marginBottom: 16 }}>
-                        Launches secure checkouts for UPI QR and cards.
-                      </Text>
-                      <Button
-                        mode="contained"
-                        onPress={handleCompleteRzpCheckout}
-                        loading={processingRzp}
-                        style={{ borderRadius: 12, width: '100%', paddingVertical: 2 }}
-                        buttonColor={COLORS.secondary}
-                      >
-                        <Text style={{ fontWeight: '800', color: '#fff', fontSize: 13 }}>Launch Razorpay Checkout</Text>
-                      </Button>
-                    </View>
-                  )}
-
-                  {/* Action Buttons */}
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-                    <Button
-                      mode="outlined"
-                      onPress={() => { stopPolling(); setPaymentModalVisible(false); setSelectedPatientForPayment(null); }}
-                      style={{ flex: 1, borderColor: COLORS.border }}
-                      textColor={COLORS.muted}
-                    >
-                      Cancel
-                    </Button>
-                    {paymentMethod === 'upi' ? (
-                      <Button
-                        mode="contained"
-                        onPress={handleCompleteRzpCheckout}
-                        style={{ flex: 1.5, backgroundColor: COLORS.secondary }}
-                        loading={processingRzp}
-                      >
-                        Pay with Razorpay
-                      </Button>
-                    ) : (
-                      <Button
-                        mode="contained"
-                        onPress={() => handleQuickPayment(null, false)}
-                        style={{ flex: 1.5, backgroundColor: '#10b981' }}
-                      >
-                        Confirm Paid
-                      </Button>
                     )}
+
+                    {/* Total Row */}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 8, marginTop: 4 }}>
+                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: COLORS.text }}>Total Checkout:</Text>
+                      <Text style={{ fontSize: 18, fontWeight: '800', color: COLORS.secondary }}>₹{feeAmount}</Text>
+                    </View>
                   </View>
+
+                  {showBlockMessage ? (
+                    <View style={{ marginTop: 8, padding: 16, backgroundColor: 'rgba(239, 68, 68, 0.08)', borderWidth: 1, borderColor: 'rgba(239, 68, 68, 0.2)', borderRadius: 12, alignItems: 'center', gap: 12 }}>
+                      <Text style={{ fontSize: 13, color: '#ef4444', fontWeight: '700', textAlign: 'center' }}>
+                        ⚠️ Checkout Restricted: Payment already completed for this visit.
+                      </Text>
+                      {unlockRequest?.status === 'pending' ? (
+                        <Text style={{ color: '#fbbf24', fontSize: 12, fontWeight: '600', textAlign: 'center', marginVertical: 8 }}>
+                          ⏳ Request pending HR approval...
+                        </Text>
+                      ) : (
+                        <View style={{ width: '100%', gap: 8, marginTop: 8 }}>
+                          {unlockRequest?.status === 'rejected' && (
+                            <Text style={{ fontSize: 11, color: '#ef4444', fontStyle: 'italic', textAlign: 'center', marginBottom: 8 }}>
+                              Previous unlock request was rejected by HR.
+                            </Text>
+                          )}
+                          <Button
+                            mode="contained"
+                            loading={requestingUnlock}
+                            disabled={requestingUnlock}
+                            onPress={handleRequestUnlock}
+                            buttonColor={COLORS.secondary}
+                            style={{ borderRadius: 10 }}
+                            textColor="#ffffff"
+                          >
+                            🔑 Request HR Unlock Approval
+                          </Button>
+                        </View>
+                      )}
+                    </View>
+                  ) : (
+                    <>
+                      {isPaid && isUnlocked && (
+                        <View style={{ marginVertical: 12, padding: 12, backgroundColor: 'rgba(16, 185, 129, 0.1)', borderWidth: 1, borderColor: 'rgba(16, 185, 129, 0.2)', borderRadius: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={{ color: '#10b981', fontSize: 12, fontWeight: '600' }}>
+                            ✓ HR Approved: Additional checkout unlocked.
+                          </Text>
+                        </View>
+                      )}
+
+                      {/* Payment Method Selection */}
+                      <View style={{ marginBottom: 16 }}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.muted, marginBottom: 8 }}>Payment Method:</Text>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          {(() => {
+                            const isOnline = selectedPatientForPayment?._type === 'online';
+                            if (isOnline) {
+                              return [
+                                { id: 'app', label: '📱 Send to App' },
+                                { id: 'app_split', label: '💰 Split: Counter + App' },
+                                { id: 'cash', label: 'Cash (Counter)' }
+                              ];
+                            } else {
+                              return [
+                                { id: 'cash', label: 'Cash' },
+                                { id: 'upi', label: 'UPI (QR)' },
+                                { id: 'split', label: 'Split (Cash+UPI)' }
+                              ];
+                            }
+                          })().map((m) => (
+                            <TouchableOpacity
+                              key={m.id}
+                              style={{
+                                paddingVertical: 10,
+                                paddingHorizontal: 12,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flex: 1,
+                                minWidth: '30%',
+                                borderColor: paymentMethod === m.id ? COLORS.secondary : COLORS.border,
+                                backgroundColor: paymentMethod === m.id ? '#eff6ff' : '#fff'
+                              }}
+                              onPress={() => { stopPolling(); setPaymentMethod(m.id); }}
+                            >
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: paymentMethod === m.id ? COLORS.secondary : COLORS.muted }}>
+                                {m.label}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      </View>
+
+                      {/* Split Form Section */}
+                      {(paymentMethod === 'split' || paymentMethod === 'app_split') && (
+                        <View style={{ backgroundColor: '#f8fafc', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#cbd5e1', marginBottom: 16 }}>
+                          <Text style={{ fontSize: 12, color: COLORS.text, fontWeight: '700', marginBottom: 8 }}>
+                            {paymentMethod === 'split' ? 'Split Counter Cash + UPI' : 'Split Counter Cash + App Request'}
+                          </Text>
+
+                          {/* Split Leg 1 */}
+                          <View style={{ marginBottom: 8 }}>
+                            <Text style={{ fontSize: 10, fontWeight: '600', color: COLORS.muted, marginBottom: 4 }}>Counter Collection (Cash):</Text>
+                            <RNTextInput
+                              placeholder="Amount collected at counter"
+                              placeholderTextColor="#cbd5e1"
+                              keyboardType="numeric"
+                              value={splitAmount1}
+                              onChangeText={(text) => {
+                                setSplitAmount1(text);
+                                const rem = Number(feeAmount) - (parseFloat(text) || 0);
+                                setSplitAmount2(rem > 0 ? String(rem) : '');
+                              }}
+                              style={{ height: 36, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 6, paddingHorizontal: 10, fontSize: 12, backgroundColor: '#ffffff', color: '#1e293b' }}
+                            />
+                          </View>
+
+                          {/* Split Leg 2 */}
+                          <View>
+                            <Text style={{ fontSize: 10, fontWeight: '600', color: COLORS.muted, marginBottom: 4 }}>
+                              {paymentMethod === 'split' ? 'Counter Collection (UPI):' : 'Remaining sent to Patient App (UPI):'}
+                            </Text>
+                            <RNTextInput
+                              placeholder={paymentMethod === 'split' ? 'Remaining UPI amount' : 'Remaining sent to app'}
+                              placeholderTextColor="#cbd5e1"
+                              keyboardType="numeric"
+                              value={splitAmount2}
+                              editable={false}
+                              style={{ height: 36, borderWidth: 1, borderColor: '#cbd5e1', borderRadius: 6, paddingHorizontal: 10, fontSize: 12, backgroundColor: '#f1f5f9', color: '#64748b' }}
+                            />
+                          </View>
+                        </View>
+                      )}
+
+                      {/* QR Code Scan display for walkin UPI */}
+                      {paymentMethod === 'upi' && (
+                        <View style={{ alignItems: 'center', padding: 16, backgroundColor: '#f8fafc', borderRadius: 12, marginBottom: 16 }}>
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: COLORS.text, marginBottom: 8 }}>Scan to Pay ₹{feeAmount}</Text>
+                          <View style={{ width: 140, height: 140, backgroundColor: '#fff', borderWidth: 2, borderColor: '#e2e8f0', borderRadius: 8, justifyContent: 'center', alignItems: 'center' }}>
+                            {loadingQr ? (
+                              <ActivityIndicator color={COLORS.secondary} />
+                            ) : razorpayQrCode?.image_url ? (
+                              <Image source={{ uri: razorpayQrCode.image_url }} style={{ width: 120, height: 120 }} />
+                            ) : (
+                              <TouchableOpacity onPress={generateRazorpayQR} style={{ padding: 10, backgroundColor: COLORS.secondary, borderRadius: 8 }}>
+                                <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>Generate QR</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                          {razorpayQrCode && (
+                            <Text style={{ fontSize: 10, color: COLORS.secondary, marginTop: 8 }}>Waiting for confirmation...</Text>
+                          )}
+                        </View>
+                      )}
+
+                      <TouchableOpacity
+                        onPress={async () => {
+                          if (paymentMethod === 'app') {
+                            await handleSendFeeToPatient();
+                          } else if (paymentMethod === 'app_split') {
+                            const counterAmt = parseFloat(splitAmount1) || 0;
+                            const upiAmt = Number(feeAmount) - counterAmt;
+                            if (counterAmt <= 0 || upiAmt <= 0) {
+                              Alert.alert('Error', 'Please enter valid split amounts.');
+                              return;
+                            }
+                            await handleSendFeeToPatient({ counterAmount: counterAmt, upiAmount: upiAmt, counterMethod: splitMethod1 || 'cash' });
+                          } else {
+                            await handleQuickPayment();
+                          }
+                        }}
+                        disabled={processingRzp}
+                        style={{ backgroundColor: COLORS.success, padding: 14, borderRadius: 10, alignItems: 'center', opacity: processingRzp ? 0.7 : 1 }}
+                      >
+                        {processingRzp ? (
+                          <ActivityIndicator color="#fff" />
+                        ) : (
+                          <Text style={{ color: '#fff', fontWeight: '800', fontSize: 14 }}>
+                            {paymentMethod === 'app' || paymentMethod === 'app_split' ? 'Send Request to App' : 'Mark as Paid'}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </>
+                  )}
+                </ScrollView>
+              </View>
+            </KeyboardAvoidingView>
+          );
+        })()}
+      </Modal>
+
+              {/* Payment Confirmation Screen Modal */}
+              <Modal visible={payConfirmVisible} transparent animationType="fade" onRequestClose={() => setPayConfirmVisible(false)}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+                  <View style={{ backgroundColor: '#fff', borderRadius: 24, padding: 28, width: '100%', alignItems: 'center' }}>
+                    <View style={{ width: 76, height: 76, borderRadius: 38, backgroundColor: '#ecfdf5', justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
+                      <CheckCircle2 size={44} color="#10b981" />
+                    </View>
+                    <Text style={{ fontSize: 22, fontWeight: '900', color: '#10b981', marginBottom: 6 }}>Payment Confirmed!</Text>
+                    <Text style={{ fontSize: 13, color: '#64748b', textAlign: 'center', marginBottom: 20 }}>
+                      Consultation fee collected successfully
+                    </Text>
+
+                    <View style={{ width: '100%', backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#e2e8f0' }}>
+                      {[
+                        { label: 'Patient', value: payConfirmData?.patientName },
+                        { label: 'Amount', value: `₹${payConfirmData?.amount}`, valueStyle: { color: '#10b981', fontSize: 18, fontWeight: '900' } },
+                        { label: 'Method', value: (payConfirmData?.method || '').toUpperCase() }
+                      ].map((row, i) => (
+                        <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 }}>
+                          <Text style={{ fontSize: 12, color: '#64748b', fontWeight: '600' }}>{row.label}</Text>
+                          <Text style={[{ fontSize: 13, color: '#1e293b', fontWeight: '700' }, row.valueStyle]}>{row.value}</Text>
+                        </View>
+                      ))}
+                      <View style={{ height: 1, backgroundColor: '#e2e8f0', marginVertical: 6 }} />
+                      <Text style={{ fontSize: 10, color: '#94a3b8', textAlign: 'center' }}>Ref: {payConfirmData?.paymentId}</Text>
+                    </View>
+
+                    <View style={{ width: '100%', backgroundColor: '#fffbeb', borderRadius: 12, padding: 12, marginBottom: 20, borderWidth: 1, borderColor: '#fef3c7' }}>
+                      <Text style={{ fontSize: 11, color: '#92400e', fontWeight: '700', textAlign: 'center' }}>
+                        Reward points are only added when patients pay via the Patient App
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={{ width: '100%', backgroundColor: '#25d366', borderRadius: 14, paddingVertical: 14, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', marginBottom: 10 }}
+                      onPress={() => handleShareReceiptWhatsApp(payConfirmData)}
+                    >
+                      <WhatsAppIcon size={18} color="#ffffff" style={{ marginRight: 8 }} />
+                      <Text style={{ color: '#fff', fontSize: 15, fontWeight: '800' }}>Share Receipt via WhatsApp</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={{ width: '100%', backgroundColor: COLORS.secondary, borderRadius: 14, paddingVertical: 14, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', marginBottom: 12 }}
+                      onPress={() => handleShareReceiptPDF(payConfirmData)}
+                    >
+                      <FileText size={18} color="#ffffff" style={{ marginRight: 8 }} />
+                      <Text style={{ color: '#fff', fontSize: 15, fontWeight: '800' }}>Share PDF Receipt</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={{ width: '100%', backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 14, paddingVertical: 14, alignItems: 'center' }}
+                      onPress={() => { setPayConfirmVisible(false); setPayConfirmData(null); }}
+                    >
+                      <Text style={{ color: COLORS.text, fontSize: 15, fontWeight: '800' }}>Done</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </Modal>
+
+              {/* HR Branch Selection Modal */}
+              {showHRBranchModal && (
+                <View style={styles.hrModalOverlay}>
+                  <Surface style={styles.modalPanel}>
+                    <View style={styles.modalHeader}>
+                      <Text style={styles.modalTitle}>Select Clinic Branch</Text>
+                      <TouchableOpacity onPress={() => setShowHRBranchModal(false)}>
+                        <XCircle size={22} color={COLORS.muted} />
+                      </TouchableOpacity>
+                    </View>
+                    <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false}>
+                      <TouchableOpacity
+                        style={[styles.modalOption, hrSelectedBranchId === 'ALL' && styles.modalOptionSelected]}
+                        onPress={() => {
+                          setHrSelectedBranchId('ALL');
+                          setShowHRBranchModal(false);
+                        }}
+                      >
+                        <Text style={[styles.modalOptionText, hrSelectedBranchId === 'ALL' && styles.modalOptionTextSelected]}>
+                          All Branches
+                        </Text>
+                      </TouchableOpacity>
+                      {hrBranches.map(branch => {
+                        const isSelected = hrSelectedBranchId === branch.id;
+                        return (
+                          <TouchableOpacity
+                            key={branch.id}
+                            style={[styles.modalOption, isSelected && styles.modalOptionSelected]}
+                            onPress={() => {
+                              setHrSelectedBranchId(branch.id);
+                              setShowHRBranchModal(false);
+                            }}
+                          >
+                            <Text style={[styles.modalOptionText, isSelected && styles.modalOptionTextSelected]}>
+                              {branch.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  </Surface>
                 </View>
               )}
-              </View>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
 
-      {/* Payment Confirmation Screen Modal */}
-      <Modal visible={payConfirmVisible} transparent animationType="fade" onRequestClose={() => setPayConfirmVisible(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.65)', justifyContent: 'center', alignItems: 'center', padding: 24 }}>
-          <View style={{ backgroundColor: '#fff', borderRadius: 24, padding: 28, width: '100%', alignItems: 'center' }}>
-            <View style={{ width: 76, height: 76, borderRadius: 38, backgroundColor: '#ecfdf5', justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
-              <CheckCircle2 size={44} color="#10b981" />
-            </View>
-            <Text style={{ fontSize: 22, fontWeight: '900', color: '#10b981', marginBottom: 6 }}>Payment Confirmed!</Text>
-            <Text style={{ fontSize: 13, color: '#64748b', textAlign: 'center', marginBottom: 20 }}>
-              Consultation fee collected successfully
-            </Text>
+              {/* HR Date Picker Component */}
+              {showHRDatePicker && (
+                <DateTimePicker
+                  value={hrSelectedDate}
+                  mode="date"
+                  display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                  onValueChange={(event, date) => {
+                    setShowHRDatePicker(false);
+                    if (date) {
+                      setHrSelectedDate(date);
+                    }
+                  }}
+                  onDismiss={() => setShowHRDatePicker(false)}
+                />
+              )}
 
-            <View style={{ width: '100%', backgroundColor: '#f8fafc', borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#e2e8f0' }}>
-              {[
-                { label: 'Patient', value: payConfirmData?.patientName },
-                { label: 'Amount', value: `₹${payConfirmData?.amount}`, valueStyle: { color: '#10b981', fontSize: 18, fontWeight: '900' } },
-                { label: 'Method', value: (payConfirmData?.method || '').toUpperCase() }
-              ].map((row, i) => (
-                <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 }}>
-                  <Text style={{ fontSize: 12, color: '#64748b', fontWeight: '600' }}>{row.label}</Text>
-                  <Text style={[{ fontSize: 13, color: '#1e293b', fontWeight: '700' }, row.valueStyle]}>{row.value}</Text>
-                </View>
-              ))}
-              <View style={{ height: 1, backgroundColor: '#e2e8f0', marginVertical: 6 }} />
-              <Text style={{ fontSize: 10, color: '#94a3b8', textAlign: 'center' }}>Ref: {payConfirmData?.paymentId}</Text>
-            </View>
+            </SafeAreaView >
+          );
+        };
 
-            <View style={{ width: '100%', backgroundColor: '#fffbeb', borderRadius: 12, padding: 12, marginBottom: 20, borderWidth: 1, borderColor: '#fef3c7' }}>
-              <Text style={{ fontSize: 11, color: '#92400e', fontWeight: '700', textAlign: 'center' }}>
-                Reward points are only added when patients pay via the Patient App
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={{ width: '100%', backgroundColor: COLORS.secondary, borderRadius: 14, paddingVertical: 14, alignItems: 'center' }}
-              onPress={() => { setPayConfirmVisible(false); setPayConfirmData(null); }}
-            >
-              <Text style={{ color: '#fff', fontSize: 15, fontWeight: '800' }}>Done</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
-      {/* HR Branch Selection Modal */}
-      {showHRBranchModal && (
-        <View style={styles.hrModalOverlay}>
-          <Surface style={styles.modalPanel}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Select Clinic Branch</Text>
-              <TouchableOpacity onPress={() => setShowHRBranchModal(false)}>
-                <XCircle size={22} color={COLORS.muted} />
-              </TouchableOpacity>
-            </View>
-            <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false}>
-              <TouchableOpacity
-                style={[styles.modalOption, hrSelectedBranchId === 'ALL' && styles.modalOptionSelected]}
-                onPress={() => {
-                  setHrSelectedBranchId('ALL');
-                  setShowHRBranchModal(false);
-                }}
-              >
-                <Text style={[styles.modalOptionText, hrSelectedBranchId === 'ALL' && styles.modalOptionTextSelected]}>
-                  All Branches
-                </Text>
-              </TouchableOpacity>
-              {hrBranches.map(branch => {
-                const isSelected = hrSelectedBranchId === branch.id;
-                return (
-                  <TouchableOpacity
-                    key={branch.id}
-                    style={[styles.modalOption, isSelected && styles.modalOptionSelected]}
-                    onPress={() => {
-                      setHrSelectedBranchId(branch.id);
-                      setShowHRBranchModal(false);
-                    }}
-                  >
-                    <Text style={[styles.modalOptionText, isSelected && styles.modalOptionTextSelected]}>
-                      {branch.name}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </Surface>
-        </View>
-      )}
-
-      {/* HR Date Picker Component */}
-      {showHRDatePicker && (
-        <DateTimePicker
-          value={hrSelectedDate}
-          mode="date"
-          display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-          onValueChange={(event, date) => {
-            setShowHRDatePicker(false);
-            if (date) {
-              setHrSelectedDate(date);
-            }
-          }}
-          onDismiss={() => setShowHRDatePicker(false)}
-        />
-      )}
-
-    </SafeAreaView >
-  );
-};
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    backgroundColor: COLORS.white,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    minHeight: 64
+        const styles = StyleSheet.create({
+          container: {flex: 1, backgroundColor: COLORS.background },
+        header: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingHorizontal: 16,
+        paddingVertical: 10,
+        backgroundColor: COLORS.white,
+        borderBottomWidth: 1,
+        borderBottomColor: COLORS.border,
+        minHeight: 64
   },
-  headerProfile: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  avatarWrapper: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#f1f5f9', justifyContent: 'center', alignItems: 'center' },
-  welcomeText: { fontSize: 11, color: COLORS.muted, fontWeight: '500' },
-  userName: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  staffBadge: { backgroundColor: '#eff6ff', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4 },
-  staffBadgeText: { fontSize: 8, fontWeight: '800', color: COLORS.secondary },
-  branchText: { fontSize: 9, color: COLORS.muted, marginLeft: 4, fontWeight: '600' },
-  notificationBtn: { width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f8fafc' },
-  scrollContent: { padding: 16 },
+        headerProfile: {flexDirection: 'row', alignItems: 'center', flex: 1 },
+        avatarWrapper: {width: 40, height: 40, borderRadius: 20, backgroundColor: '#f1f5f9', justifyContent: 'center', alignItems: 'center' },
+        welcomeText: {fontSize: 11, color: COLORS.muted, fontWeight: '500' },
+        userName: {fontSize: 16, fontWeight: '800', color: COLORS.text },
+        staffBadge: {backgroundColor: '#eff6ff', paddingHorizontal: 5, paddingVertical: 2, borderRadius: 4 },
+        staffBadgeText: {fontSize: 8, fontWeight: '800', color: COLORS.secondary },
+        branchText: {fontSize: 9, color: COLORS.muted, marginLeft: 4, fontWeight: '600' },
+        notificationBtn: {width: 36, height: 36, borderRadius: 18, justifyContent: 'center', alignItems: 'center', backgroundColor: '#f8fafc' },
+        scrollContent: {padding: 16 },
 
-  // Receptionist UI Dashboard Styles
-  receptionStatsGrid: { marginBottom: 20, gap: 10 },
-  receptionStatsRow: { flexDirection: 'row', gap: 10 },
-  receptionStatCard: { flex: 1, padding: 12, backgroundColor: COLORS.white, borderRadius: 16, elevation: 2, alignItems: 'center' },
-  receptionStatVal: { fontSize: 18, fontWeight: '800', color: COLORS.text },
-  receptionStatLabel: { fontSize: 9, color: COLORS.muted, fontWeight: '700', marginTop: 2, textAlign: 'center' },
+        // Receptionist UI Dashboard Styles
+        receptionStatsGrid: {marginBottom: 20, gap: 10 },
+        receptionStatsRow: {flexDirection: 'row', gap: 10 },
+        receptionStatCard: {flex: 1, padding: 12, backgroundColor: COLORS.white, borderRadius: 16, elevation: 2, alignItems: 'center' },
+        receptionStatVal: {fontSize: 18, fontWeight: '800', color: COLORS.text },
+        receptionStatLabel: {fontSize: 9, color: COLORS.muted, fontWeight: '700', marginTop: 2, textAlign: 'center' },
 
-  nextPatientCard: { padding: 20, borderRadius: 24, backgroundColor: COLORS.white, elevation: 3, marginBottom: 24, borderTopColor: COLORS.primary, borderTopWidth: 3 },
-  nextPatientHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  nextTag: { backgroundColor: COLORS.primary, borderRadius: 6, height: 24 },
-  nextTime: { fontSize: 11, color: COLORS.muted, fontWeight: '700' },
-  nextName: { fontSize: 20, fontWeight: '800', color: COLORS.text, marginBottom: 16 },
-  nextInfoRow: { flexDirection: 'row', marginBottom: 16 },
-  nextLabel: { fontSize: 10, color: COLORS.muted, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 },
-  nextValue: { fontSize: 13, fontWeight: '700', color: COLORS.text, marginTop: 4 },
-  nextBtn: { borderRadius: 12, marginTop: 4 },
+        nextPatientCard: {padding: 20, borderRadius: 24, backgroundColor: COLORS.white, elevation: 3, marginBottom: 24, borderTopColor: COLORS.primary, borderTopWidth: 3 },
+        nextPatientHeader: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+        nextTag: {backgroundColor: COLORS.primary, borderRadius: 6, height: 24 },
+        nextTime: {fontSize: 11, color: COLORS.muted, fontWeight: '700' },
+        nextName: {fontSize: 20, fontWeight: '800', color: COLORS.text, marginBottom: 16 },
+        nextInfoRow: {flexDirection: 'row', marginBottom: 16 },
+        nextLabel: {fontSize: 10, color: COLORS.muted, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 },
+        nextValue: {fontSize: 13, fontWeight: '700', color: COLORS.text, marginTop: 4 },
+        nextBtn: {borderRadius: 12, marginTop: 4 },
 
-  emptyQueueCard: { padding: 24, borderRadius: 24, backgroundColor: COLORS.white, elevation: 2, alignItems: 'center', marginBottom: 24 },
-  emptyQueueText: { fontSize: 13, color: COLORS.muted, fontWeight: '600' },
+        emptyQueueCard: {padding: 24, borderRadius: 24, backgroundColor: COLORS.white, elevation: 2, alignItems: 'center', marginBottom: 24 },
+        emptyQueueText: {fontSize: 13, color: COLORS.muted, fontWeight: '600' },
 
-  queueItemCard: { padding: 12, borderRadius: 16, backgroundColor: COLORS.white, elevation: 2, marginBottom: 8 },
-  queueHeader: { flexDirection: 'row', alignItems: 'center' },
-  queueAvatar: { width: 32, height: 32, borderRadius: 16 },
-  queueName: { fontSize: 13, fontWeight: '700', color: COLORS.text },
-  queueSubtext: { fontSize: 10, color: COLORS.muted, marginTop: 2 },
-  queueStatusChip: { height: 22, borderRadius: 6 },
-  queueArrow: { paddingLeft: 12 },
-  timeSlotBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 5,
-    backgroundColor: '#eff6ff',
-    borderWidth: 1,
-    borderColor: '#dbeafe',
+        queueItemCard: {padding: 12, borderRadius: 16, backgroundColor: COLORS.white, elevation: 2, marginBottom: 8 },
+        queueHeader: {flexDirection: 'row', alignItems: 'center' },
+        queueAvatar: {width: 32, height: 32, borderRadius: 16 },
+        queueName: {fontSize: 13, fontWeight: '700', color: COLORS.text },
+        queueSubtext: {fontSize: 10, color: COLORS.muted, marginTop: 2 },
+        queueStatusChip: {height: 22, borderRadius: 6 },
+        queueArrow: {paddingLeft: 12 },
+        timeSlotBadge: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 6,
+        paddingVertical: 3,
+        borderRadius: 5,
+        backgroundColor: '#eff6ff',
+        borderWidth: 1,
+        borderColor: '#dbeafe',
   },
-  timeSlotBadgeText: {
-    fontSize: 9,
-    color: '#258ec8',
-    fontWeight: '700',
+        timeSlotBadgeText: {
+          fontSize: 9,
+        color: '#258ec8',
+        fontWeight: '700',
   },
-  completedBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 3,
-    borderRadius: 5,
-    backgroundColor: '#ecfdf5',
-    borderWidth: 1,
-    borderColor: '#d1fae5',
+        completedBadge: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 6,
+        paddingVertical: 3,
+        borderRadius: 5,
+        backgroundColor: '#ecfdf5',
+        borderWidth: 1,
+        borderColor: '#d1fae5',
   },
-  completedBadgeText: {
-    fontSize: 8,
-    color: '#10b981',
-    fontWeight: '800',
+        completedBadgeText: {
+          fontSize: 8,
+        color: '#10b981',
+        fontWeight: '800',
   },
-  emptyQueueCardMini: {
-    padding: 16,
-    borderRadius: 16,
-    backgroundColor: COLORS.white,
-    elevation: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
-    marginBottom: 12,
+        emptyQueueCardMini: {
+          padding: 16,
+        borderRadius: 16,
+        backgroundColor: COLORS.white,
+        elevation: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1,
+        borderColor: '#f1f5f9',
+        marginBottom: 12,
   },
-  emptyQueueTextMini: {
-    fontSize: 12,
-    color: COLORS.muted,
-    fontWeight: '600',
+        emptyQueueTextMini: {
+          fontSize: 12,
+        color: COLORS.muted,
+        fontWeight: '600',
   },
 
-  // General Dashboard Styles
-  statsScroll: { marginBottom: 24 },
-  miniStatCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 12,
-    borderRadius: 16,
-    backgroundColor: COLORS.white,
-    marginRight: 12,
-    elevation: 2,
-    minWidth: 140
+        // General Dashboard Styles
+        statsScroll: {marginBottom: 24 },
+        miniStatCard: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        padding: 12,
+        borderRadius: 16,
+        backgroundColor: COLORS.white,
+        marginRight: 12,
+        elevation: 2,
+        minWidth: 140
   },
-  miniIconBox: { width: 34, height: 34, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: 10 },
-  miniStatVal: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  miniStatLabel: { fontSize: 9, color: COLORS.muted, fontWeight: '500' },
-  mainPunchCard: {
-    padding: 20,
-    borderRadius: 24,
-    backgroundColor: COLORS.white,
-    elevation: 4,
-    marginBottom: 24,
-    width: '100%',
-    maxWidth: 350,
-    alignSelf: 'center',
+        miniIconBox: {width: 34, height: 34, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: 10 },
+        miniStatVal: {fontSize: 16, fontWeight: '800', color: COLORS.text },
+        miniStatLabel: {fontSize: 9, color: COLORS.muted, fontWeight: '500' },
+        mainPunchCard: {
+          padding: 20,
+        borderRadius: 24,
+        backgroundColor: COLORS.white,
+        elevation: 4,
+        marginBottom: 24,
+        width: '100%',
+        maxWidth: 350,
+        alignSelf: 'center',
   },
-  glassAttendanceCard: {
-    padding: 16,
-    borderRadius: 24,
-    backgroundColor: 'rgba(255, 255, 255, 0.95)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.6)',
-    shadowColor: '#4F46E5',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.08,
-    shadowRadius: 16,
-    elevation: 4,
-    marginBottom: 24,
-    width: '100%',
-    maxWidth: 350,
-    alignSelf: 'center',
+        glassAttendanceCard: {
+          padding: 16,
+        borderRadius: 24,
+        backgroundColor: 'rgba(255, 255, 255, 0.95)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.6)',
+        shadowColor: '#4F46E5',
+        shadowOffset: {width: 0, height: 8 },
+        shadowOpacity: 0.08,
+        shadowRadius: 16,
+        elevation: 4,
+        marginBottom: 24,
+        width: '100%',
+        maxWidth: 350,
+        alignSelf: 'center',
   },
-  glassCardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-    paddingBottom: 10,
+        glassCardHeader: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 16,
+        borderBottomWidth: 1,
+        borderBottomColor: '#f1f5f9',
+        paddingBottom: 10,
   },
-  glassCardTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#4F46E5',
+        glassCardTitle: {
+          fontSize: 14,
+        fontWeight: '700',
+        color: '#4F46E5',
   },
-  glassCardSub: {
-    fontSize: 11,
-    color: '#64748b',
-    fontWeight: '600',
+        glassCardSub: {
+          fontSize: 11,
+        color: '#64748b',
+        fontWeight: '600',
   },
-  metricsGrid: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 4,
+        metricsGrid: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: 4,
   },
-  metricCardItem: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderRadius: 16,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#f1f5f9',
+        metricCardItem: {
+          flex: 1,
+        alignItems: 'center',
+        paddingVertical: 8,
+        borderRadius: 16,
+        backgroundColor: '#ffffff',
+        borderWidth: 1,
+        borderColor: '#f1f5f9',
   },
-  metricIconBg: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 6,
+        metricIconBg: {
+          width: 32,
+        height: 32,
+        borderRadius: 16,
+        justifyContent: 'center',
+        alignItems: 'center',
+        marginBottom: 6,
   },
-  metricCardVal: {
-    fontSize: 14,
-    fontWeight: '800',
-    color: '#1e293b',
+        metricCardVal: {
+          fontSize: 14,
+        fontWeight: '800',
+        color: '#1e293b',
   },
-  metricCardLbl: {
-    fontSize: 9,
-    color: '#64748b',
-    fontWeight: '600',
-    marginTop: 2,
-    textAlign: 'center',
+        metricCardLbl: {
+          fontSize: 9,
+        color: '#64748b',
+        fontWeight: '600',
+        marginTop: 2,
+        textAlign: 'center',
   },
-  metricCardPct: {
-    fontSize: 9,
-    color: '#94a3b8',
-    fontWeight: '500',
-    marginTop: 1,
+        metricCardPct: {
+          fontSize: 9,
+        color: '#94a3b8',
+        fontWeight: '500',
+        marginTop: 1,
   },
-  attendanceHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-  attendanceTitle: { fontSize: 13, fontWeight: '700', color: COLORS.muted },
-  currentDate: { fontSize: 12, color: COLORS.text, fontWeight: '600' },
-  punchDetailsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 },
-  statusLeft: { flex: 1 },
-  statusIndicator: { width: 10, height: 10, borderRadius: 5 },
-  punchStatusMain: { fontSize: 18, fontWeight: '800', color: COLORS.text },
-  sinceText: { fontSize: 11, color: COLORS.muted, marginTop: 4 },
-  divider: { width: 1, height: 40, backgroundColor: COLORS.border, marginHorizontal: 20 },
-  statusRight: { alignItems: 'flex-end' },
-  timeBig: { fontSize: 22, fontWeight: '800', color: COLORS.primary },
-  ampm: { fontSize: 12, fontWeight: '700', color: COLORS.muted },
-  bigPunchBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 14, elevation: 3 },
-  bigPunchBtnText: { color: 'white', fontWeight: '800', fontSize: 15 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  sectionTitleMain: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  viewAllText: { fontSize: 12, color: COLORS.secondary, fontWeight: '700' },
-  filterChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: '#e2e8f0' },
-  filterChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
-  filterChipText: { fontSize: 11, fontWeight: '600', color: COLORS.muted },
-  filterChipTextActive: { color: 'white' },
-  monthStatsGrid: { flexDirection: 'row', gap: 10, marginBottom: 16 },
-  monthStatBox: { flex: 1, padding: 12, borderRadius: 16, alignItems: 'center' },
-  monthStatVal: { fontSize: 16, fontWeight: '800', color: COLORS.text },
-  monthStatLabel: { fontSize: 9, color: COLORS.muted, fontWeight: '600' },
-  calendarStrip: { flexDirection: 'row', justifyContent: 'space-between', padding: 16, borderRadius: 20, backgroundColor: COLORS.white, elevation: 2, marginBottom: 24 },
-  calendarDay: { alignItems: 'center' },
-  dayLabel: { fontSize: 10, color: COLORS.muted, fontWeight: '600', marginBottom: 4 },
-  dayNum: { fontSize: 14, fontWeight: '800', color: COLORS.text, marginBottom: 6 },
-  dayDot: { width: 6, height: 6, borderRadius: 3 },
-  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  quickAction: { width: '22.5%', alignItems: 'center' },
-  quickIconBox: { width: 54, height: 54, borderRadius: 18, backgroundColor: COLORS.white, justifyContent: 'center', alignItems: 'center', elevation: 2, marginBottom: 8, borderWidth: 1, borderColor: COLORS.border },
-  quickLabel: { fontSize: 10, fontWeight: '700', color: COLORS.text, textAlign: 'center' },
-  bottomNav: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 90,
-    backgroundColor: COLORS.white,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-    paddingBottom: 20,
-    elevation: 20,
-    borderTopLeftRadius: 30,
-    borderTopRightRadius: 30,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -10 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10
+        attendanceHeader: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
+        attendanceTitle: {fontSize: 13, fontWeight: '700', color: COLORS.muted },
+        currentDate: {fontSize: 12, color: COLORS.text, fontWeight: '600' },
+        punchDetailsRow: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 },
+        statusLeft: {flex: 1 },
+        statusIndicator: {width: 10, height: 10, borderRadius: 5 },
+        punchStatusMain: {fontSize: 18, fontWeight: '800', color: COLORS.text },
+        sinceText: {fontSize: 11, color: COLORS.muted, marginTop: 4 },
+        divider: {width: 1, height: 40, backgroundColor: COLORS.border, marginHorizontal: 20 },
+        statusRight: {alignItems: 'flex-end' },
+        timeBig: {fontSize: 22, fontWeight: '800', color: COLORS.primary },
+        ampm: {fontSize: 12, fontWeight: '700', color: COLORS.muted },
+        bigPunchBtn: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 14, borderRadius: 14, elevation: 3 },
+        bigPunchBtnText: {color: 'white', fontWeight: '800', fontSize: 15 },
+        sectionHeader: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+        sectionTitleMain: {fontSize: 16, fontWeight: '800', color: COLORS.text },
+        viewAllText: {fontSize: 12, color: COLORS.secondary, fontWeight: '700' },
+        filterChip: {paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: '#e2e8f0' },
+        filterChipActive: {backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+        filterChipText: {fontSize: 11, fontWeight: '600', color: COLORS.muted },
+        filterChipTextActive: {color: 'white' },
+        monthStatsGrid: {flexDirection: 'row', gap: 10, marginBottom: 16 },
+        monthStatBox: {flex: 1, padding: 12, borderRadius: 16, alignItems: 'center' },
+        monthStatVal: {fontSize: 16, fontWeight: '800', color: COLORS.text },
+        monthStatLabel: {fontSize: 9, color: COLORS.muted, fontWeight: '600' },
+        calendarStrip: {flexDirection: 'row', justifyContent: 'space-between', padding: 16, borderRadius: 20, backgroundColor: COLORS.white, elevation: 2, marginBottom: 24 },
+        calendarDay: {alignItems: 'center' },
+        dayLabel: {fontSize: 10, color: COLORS.muted, fontWeight: '600', marginBottom: 4 },
+        dayNum: {fontSize: 14, fontWeight: '800', color: COLORS.text, marginBottom: 6 },
+        dayDot: {width: 6, height: 6, borderRadius: 3 },
+        quickGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+        quickAction: {width: '22.5%', alignItems: 'center' },
+        quickIconBox: {width: 54, height: 54, borderRadius: 18, backgroundColor: COLORS.white, justifyContent: 'center', alignItems: 'center', elevation: 2, marginBottom: 8, borderWidth: 1, borderColor: COLORS.border },
+        quickLabel: {fontSize: 10, fontWeight: '700', color: COLORS.text, textAlign: 'center' },
+        bottomNav: {
+          position: 'absolute',
+        bottom: 0,
+        left: 0,
+        right: 0,
+        height: 90,
+        backgroundColor: COLORS.white,
+        flexDirection: 'row',
+        justifyContent: 'space-around',
+        alignItems: 'center',
+        paddingBottom: 20,
+        elevation: 20,
+        borderTopLeftRadius: 30,
+        borderTopRightRadius: 30,
+        shadowColor: '#000',
+        shadowOffset: {width: 0, height: -10 },
+        shadowOpacity: 0.05,
+        shadowRadius: 10
   },
-  navItem: { alignItems: 'center', justifyContent: 'center' },
-  navText: { fontSize: 10, fontWeight: '700', color: COLORS.muted },
-  punchNavCircle: { alignItems: 'center', marginTop: -40 },
-  punchCircleInner: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: '#4f46e5',
-    justifyContent: 'center',
-    alignItems: 'center',
-    elevation: 10,
-    shadowColor: '#4f46e5',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8
+        navItem: {alignItems: 'center', justifyContent: 'center' },
+        navText: {fontSize: 10, fontWeight: '700', color: COLORS.muted },
+        punchNavCircle: {alignItems: 'center', marginTop: -40 },
+        punchCircleInner: {
+          width: 64,
+        height: 64,
+        borderRadius: 32,
+        backgroundColor: '#4f46e5',
+        justifyContent: 'center',
+        alignItems: 'center',
+        elevation: 10,
+        shadowColor: '#4f46e5',
+        shadowOffset: {width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 8
   },
-  doctorWelcomeText: { fontSize: 20, fontWeight: '800', color: COLORS.text, marginBottom: 4 },
-  doctorSubWelcome: { fontSize: 12, color: COLORS.muted, fontWeight: '600', marginBottom: 20 },
-  consultBtn: { borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 4, elevation: 1 },
-  consultBtnText: { fontSize: 10, fontWeight: '800', color: '#ffffff' },
-  emptyLeavesCard: {
-    padding: 20,
-    borderRadius: 16,
-    backgroundColor: COLORS.white,
-    alignItems: 'center',
-    elevation: 2,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    width: '100%',
-    maxWidth: 350,
-    alignSelf: 'center',
+        doctorWelcomeText: {fontSize: 20, fontWeight: '800', color: COLORS.text, marginBottom: 4 },
+        doctorSubWelcome: {fontSize: 12, color: COLORS.muted, fontWeight: '600', marginBottom: 20 },
+        consultBtn: {borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, flexDirection: 'row', alignItems: 'center', gap: 4, elevation: 1 },
+        consultBtnText: {fontSize: 10, fontWeight: '800', color: '#ffffff' },
+        emptyLeavesCard: {
+          padding: 20,
+        borderRadius: 16,
+        backgroundColor: COLORS.white,
+        alignItems: 'center',
+        elevation: 2,
+        marginBottom: 12,
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        width: '100%',
+        maxWidth: 350,
+        alignSelf: 'center',
   },
-  emptyLeavesText: { fontSize: 12, color: COLORS.muted },
-  leaveHistoryCardMini: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: COLORS.white,
-    elevation: 2,
-    marginBottom: 10,
-    width: '100%',
-    maxWidth: 350,
-    alignSelf: 'center',
+        emptyLeavesText: {fontSize: 12, color: COLORS.muted },
+        leaveHistoryCardMini: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: 14,
+        borderRadius: 16,
+        backgroundColor: COLORS.white,
+        elevation: 2,
+        marginBottom: 10,
+        width: '100%',
+        maxWidth: 350,
+        alignSelf: 'center',
   },
-  leaveHistoryTypeMini: { fontSize: 13, fontWeight: '700', color: COLORS.text },
-  leaveHistoryDateMini: { fontSize: 11, color: COLORS.muted, marginTop: 2 },
-  leaveHistoryReasonMini: { fontSize: 11, color: COLORS.muted, marginTop: 4, fontStyle: 'italic' },
-  statusBadgeMini: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
-  statusTextMini: { fontSize: 10, fontWeight: '800' },
-  drawerContent: {
-    width: SCREEN_W * 0.75,
-    height: SCREEN_H,
-    backgroundColor: COLORS.white,
-    padding: 20,
-    elevation: 5,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 5
+        leaveHistoryTypeMini: {fontSize: 13, fontWeight: '700', color: COLORS.text },
+        leaveHistoryDateMini: {fontSize: 11, color: COLORS.muted, marginTop: 2 },
+        leaveHistoryReasonMini: {fontSize: 11, color: COLORS.muted, marginTop: 4, fontStyle: 'italic' },
+        statusBadgeMini: {paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
+        statusTextMini: {fontSize: 10, fontWeight: '800' },
+        drawerContent: {
+          width: SCREEN_W * 0.75,
+        height: SCREEN_H,
+        backgroundColor: COLORS.white,
+        padding: 20,
+        elevation: 5,
+        shadowColor: '#000',
+        shadowOpacity: 0.2,
+        shadowRadius: 5
   },
-  drawerHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 30,
-    marginTop: 20
+        drawerHeader: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 30,
+        marginTop: 20
   },
-  drawerTitle: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: COLORS.text
+        drawerTitle: {
+          fontSize: 22,
+        fontWeight: 'bold',
+        color: COLORS.text
   },
-  drawerItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 15,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-    gap: 15
+        drawerItem: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 15,
+        borderBottomWidth: 1,
+        borderBottomColor: COLORS.border,
+        gap: 15
   },
-  drawerItemText: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: COLORS.text
+        drawerItemText: {
+          fontSize: 16,
+        fontWeight: '600',
+        color: COLORS.text
   },
-  actionCardText: {
-    color: '#0f172a',
-    fontSize: 14,
-    fontWeight: '600',
-    marginTop: 12,
-    textAlign: 'center',
+        actionCardText: {
+          color: '#0f172a',
+        fontSize: 14,
+        fontWeight: '600',
+        marginTop: 12,
+        textAlign: 'center',
   },
-  actionBtnOutline: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-    borderWidth: 1,
+        actionBtnOutline: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        borderRadius: 6,
+        borderWidth: 1,
   },
-  // Payment Modal Styles
-  paymentModalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.6)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
+        // Payment Modal Styles
+        paymentModalOverlay: {
+          flex: 1,
+        backgroundColor: 'rgba(15, 23, 42, 0.6)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 24,
   },
-  paymentModalContent: {
-    backgroundColor: '#fff',
-    padding: 24,
-    borderRadius: 16,
-    width: '100%',
-    maxWidth: 400,
-    elevation: 5,
+        paymentModalContent: {
+          backgroundColor: '#fff',
+        padding: 24,
+        borderRadius: 16,
+        width: '100%',
+        maxWidth: 400,
+        elevation: 5,
   },
-  paymentModalTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.text,
-    marginBottom: 4,
+        paymentModalTitle: {
+          fontSize: 18,
+        fontWeight: '700',
+        color: COLORS.text,
+        marginBottom: 4,
   },
-  paymentModalSub: {
-    fontSize: 14,
-    color: COLORS.muted,
-    marginBottom: 20,
+        paymentModalSub: {
+          fontSize: 14,
+        color: COLORS.muted,
+        marginBottom: 20,
   },
-  amountInputRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 16,
-    backgroundColor: '#f8fafc',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    marginBottom: 16,
+        amountInputRow: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: 16,
+        backgroundColor: '#f8fafc',
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        marginBottom: 16,
   },
-  amountLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.muted,
+        amountLabel: {
+          fontSize: 14,
+        fontWeight: '600',
+        color: COLORS.muted,
   },
-  methodLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: COLORS.text,
-    marginBottom: 12,
+        methodLabel: {
+          fontSize: 14,
+        fontWeight: '600',
+        color: COLORS.text,
+        marginBottom: 12,
   },
-  methodRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 24,
+        methodRow: {
+          flexDirection: 'row',
+        gap: 8,
+        marginBottom: 24,
   },
-  methodButton: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    alignItems: 'center',
-    backgroundColor: '#f8fafc',
+        methodButton: {
+          flex: 1,
+        paddingVertical: 10,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: '#e2e8f0',
+        alignItems: 'center',
+        backgroundColor: '#f8fafc',
   },
-  methodButtonSelected: {
-    borderColor: COLORS.primary,
-    backgroundColor: '#eff6ff',
+        methodButtonSelected: {
+          borderColor: COLORS.primary,
+        backgroundColor: '#eff6ff',
   },
-  methodButtonText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.muted,
+        methodButtonText: {
+          fontSize: 12,
+        fontWeight: '700',
+        color: COLORS.muted,
   },
-  methodButtonTextSelected: {
-    color: COLORS.primary,
+        methodButtonTextSelected: {
+          color: COLORS.primary,
   },
-  // Branch Analytics Styles
-  branchStatsSection: {
-    padding: 18,
-    borderRadius: 22,
-    backgroundColor: COLORS.white,
-    elevation: 3,
-    marginBottom: 24,
-    marginHorizontal: 1,
+        // Branch Analytics Styles
+        branchStatsSection: {
+          padding: 18,
+        borderRadius: 22,
+        backgroundColor: COLORS.white,
+        elevation: 3,
+        marginBottom: 24,
+        marginHorizontal: 1,
   },
-  branchSectionTitleBold: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: COLORS.text
+        branchSectionTitleBold: {
+          fontSize: 15,
+        fontWeight: '800',
+        color: COLORS.text
   },
-  dropdownBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#f1f5f9',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 12,
-    gap: 8,
-    maxWidth: SCREEN_W * 0.45
+        dropdownBtn: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#f1f5f9',
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 12,
+        gap: 8,
+        maxWidth: SCREEN_W * 0.45
   },
-  dropdownBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.secondary
+        dropdownBtnText: {
+          fontSize: 13,
+        fontWeight: '700',
+        color: COLORS.secondary
   },
-  dateSelectorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 16,
-    gap: 8
+        dateSelectorRow: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        marginBottom: 16,
+        gap: 8
   },
-  dateLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.muted
+        dateLabel: {
+          fontSize: 13,
+        fontWeight: '600',
+        color: COLORS.muted
   },
-  datePickerTrigger: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#eff6ff',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#bfdbfe'
+        datePickerTrigger: {
+          flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#eff6ff',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: '#bfdbfe'
   },
-  dateText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.secondary
+        dateText: {
+          fontSize: 12,
+        fontWeight: '700',
+        color: COLORS.secondary
   },
-  revenueStatsGrid: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 12
+        revenueStatsGrid: {
+          flexDirection: 'row',
+        gap: 12,
+        marginBottom: 12
   },
-  revenueCard: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderLeftWidth: 4,
-    borderRadius: 14,
-    padding: 14,
-    minHeight: 74,
-    justifyContent: 'center'
+        revenueCard: {
+          flex: 1,
+        backgroundColor: '#f8fafc',
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        borderLeftWidth: 4,
+        borderRadius: 14,
+        padding: 14,
+        minHeight: 74,
+        justifyContent: 'center'
   },
-  revenueCardVal: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: COLORS.secondary
+        revenueCardVal: {
+          fontSize: 18,
+        fontWeight: '800',
+        color: COLORS.secondary
   },
-  revenueCardLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: COLORS.muted,
-    marginTop: 2
+        revenueCardLabel: {
+          fontSize: 11,
+        fontWeight: '600',
+        color: COLORS.muted,
+        marginTop: 2
   },
-  bookingStatsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10
+        bookingStatsGrid: {
+          flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 10
   },
-  bookingMiniCard: {
-    flex: 1,
-    minWidth: (SCREEN_W - 88) / 3,
-    backgroundColor: '#f8fafc',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 68,
+        bookingMiniCard: {
+          flex: 1,
+        minWidth: (SCREEN_W - 88) / 3,
+        backgroundColor: '#f8fafc',
+        borderWidth: 1,
+        borderColor: COLORS.border,
+        borderRadius: 12,
+        paddingVertical: 12,
+        paddingHorizontal: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+        minHeight: 68,
   },
-  bookingMiniVal: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: COLORS.text
+        bookingMiniVal: {
+          fontSize: 15,
+        fontWeight: '800',
+        color: COLORS.text
   },
-  bookingMiniLabel: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: COLORS.muted,
-    marginTop: 2,
-    textAlign: 'center'
+        bookingMiniLabel: {
+          fontSize: 10,
+        fontWeight: '600',
+        color: COLORS.muted,
+        marginTop: 2,
+        textAlign: 'center'
   },
-  hrModalOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.4)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 1000,
-    padding: 20
+        hrModalOverlay: {
+          position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        backgroundColor: 'rgba(15, 23, 42, 0.4)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        zIndex: 1000,
+        padding: 20
   },
-  modalPanel: {
-    width: '100%',
-    maxHeight: '60%',
-    backgroundColor: COLORS.white,
-    borderRadius: 24,
-    padding: 20,
-    elevation: 10
+        modalPanel: {
+          width: '100%',
+        maxHeight: '60%',
+        backgroundColor: COLORS.white,
+        borderRadius: 24,
+        padding: 20,
+        elevation: 10
   },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
-    marginBottom: 10
+        modalHeader: {
+          flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        paddingBottom: 14,
+        borderBottomWidth: 1,
+        borderBottomColor: '#f1f5f9',
+        marginBottom: 10
   },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: '800',
-    color: COLORS.text
+        modalTitle: {
+          fontSize: 16,
+        fontWeight: '800',
+        color: COLORS.text
   },
-  modalScroll: {
-    flexGrow: 0
+        modalScroll: {
+          flexGrow: 0
   },
-  modalOption: {
-    paddingVertical: 14,
-    paddingHorizontal: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f8fafc',
-    borderRadius: 10
+        modalOption: {
+          paddingVertical: 14,
+        paddingHorizontal: 8,
+        borderBottomWidth: 1,
+        borderBottomColor: '#f8fafc',
+        borderRadius: 10
   },
-  modalOptionSelected: {
-    backgroundColor: '#eff6ff'
+        modalOptionSelected: {
+          backgroundColor: '#eff6ff'
   },
-  modalOptionText: {
-    fontSize: 14,
-    color: COLORS.text,
-    fontWeight: '500'
+        modalOptionText: {
+          fontSize: 14,
+        color: COLORS.text,
+        fontWeight: '500'
   },
-  modalOptionTextSelected: {
-    color: COLORS.secondary,
-    fontWeight: '700'
+        modalOptionTextSelected: {
+          color: COLORS.secondary,
+        fontWeight: '700'
   }
 });
-export default Dashboard;
+        export default Dashboard;
